@@ -151,7 +151,10 @@ export function createUserReadCache(
               callOptions.matchMeta === undefined
                 ? { v: loaded }
                 : { v: loaded, meta: callOptions.matchMeta };
-            await redis.set(key, JSON.stringify(envelope), 'EX', ttlSeconds);
+            const effectiveTtl = ttlSeconds >= 5
+              ? Math.max(1, Math.floor(ttlSeconds * (0.8 + Math.random() * 0.2)))
+              : ttlSeconds;
+            await redis.set(key, JSON.stringify(envelope), 'EX', effectiveTtl);
           } catch {
             // Non-fatal: cache write failure must not abort user reads.
           }

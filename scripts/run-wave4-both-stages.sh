@@ -181,18 +181,22 @@ if [[ "${HOST_MEM_KB:-0}" -ge 12000000 ]]; then
   LOAD_PG_CPUS=4
   PG_SHARED_BUFFERS="1536MB"
   PG_WORK_MEM="8MB"
+  PG_MAX_WAL_SIZE="2GB"
   API_MAX_OLD_SPACE=512
   API_WORKERS_DEFAULT=4
-  API_DB_POOL_MAX=15
+  API_DB_POOL_MAX=25
+  AUTH_POOL_MAX=30
 else
   LOAD_MEM_BYTES=1400m
   LOAD_RD_MEM_BYTES=512m
   LOAD_PG_CPUS=4
   PG_SHARED_BUFFERS="384MB"
   PG_WORK_MEM="4MB"
+  PG_MAX_WAL_SIZE="1GB"
   API_MAX_OLD_SPACE=256
   API_WORKERS_DEFAULT=2
   API_DB_POOL_MAX=20
+  AUTH_POOL_MAX=15
 fi
 docker run -d --name swat-w4-load-pg \
   --network swat-w4-load-net \
@@ -224,7 +228,10 @@ docker run -d --name swat-w4-load-pg \
     -c log_min_duration_statement=200 \
     -c shared_buffers="$PG_SHARED_BUFFERS" \
     -c work_mem="$PG_WORK_MEM" \
-    -c max_connections=200 >/dev/null
+    -c max_wal_size="$PG_MAX_WAL_SIZE" \
+    -c checkpoint_completion_target=0.9 \
+    -c random_page_cost=1.1 \
+    -c max_connections=300 >/dev/null
 
 docker run -d --name swat-w4-load-redis \
   --network swat-w4-load-net \
@@ -447,11 +454,11 @@ admin_users = wave4_pool_observer
 stats_users = wave4_pool_observer
 pool_mode = transaction
 max_client_conn = 4000
-default_pool_size = 40
-min_pool_size = 10
-reserve_pool_size = 10
+default_pool_size = 60
+min_pool_size = 15
+reserve_pool_size = 15
 reserve_pool_timeout = 3
-max_db_connections = 80
+max_db_connections = 100
 ignore_startup_parameters = extra_float_digits,search_path,timezone
 pidfile = ${PGB_DIR}/load-pgbouncer.pid
 logfile = ${PGB_DIR}/load-pgbouncer.log
@@ -489,8 +496,8 @@ const dbRequire = createRequire('${SWAT_DIR}/packages/db/package.json');
 const { Pool } = dbRequire('pg');
 const authPool = new Pool({
   connectionString: 'postgresql://swat_auth_service:${LOAD_AUTH_PASS}@127.0.0.1:${LOAD_PG_PORT}/${LOAD_DB}',
-  max: 15,
-  connectionTimeoutMillis: 5000,
+  max: ${AUTH_POOL_MAX},
+  connectionTimeoutMillis: 15000,
   statement_timeout: 15000
 });
 authPool.on('error', () => {});
@@ -536,6 +543,7 @@ DATABASE_URL="postgresql://swat_app:${LOAD_APP_PASS}@127.0.0.1:${LOAD_PGB_PORT}/
 DATABASE_READ_URL="${DATABASE_READ_URL:-}" \
 DB_PGBOUNCER=true \
 DB_POOL_MAX="${DB_POOL_MAX:-$API_DB_POOL_MAX}" \
+DB_CONNECTION_TIMEOUT_MS="${DB_CONNECTION_TIMEOUT_MS:-15000}" \
 REDIS_URL="redis://127.0.0.1:${LOAD_RD_PORT}/0" \
 REDIS_CACHE_URL="$LOAD_CACHE_REDIS_URL" \
 RATE_LIMIT_USE_REDIS="${RATE_LIMIT_USE_REDIS:-false}" \

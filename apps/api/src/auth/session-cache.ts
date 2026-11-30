@@ -136,15 +136,23 @@ export function createRedisSessionCache(
   const inFlight = new Map<string, Promise<ResolvedSession | null>>();
   let globalEpoch = 0;
 
+  // Spread cache expirations over [70%, 100%] of configured TTL so synchronized ramp bursts
+  // never trigger simultaneous DB expiry storms while strictly respecting max TTL.
+  function jitteredTtlSeconds(): number {
+    if (ttlSeconds <= 2) return ttlSeconds;
+    return Math.max(1, Math.floor(ttlSeconds * (0.7 + Math.random() * 0.3)));
+  }
+
   async function writeThrough(tokenHash: string, resolved: ResolvedSession): Promise<void> {
     if (!hasRedis || !redis?.set || !redis?.del) return;
+    const effectiveTtl = jitteredTtlSeconds();
     try {
       const ops: Promise<unknown>[] = [
-        redis.set(sessionCacheKey(tokenHash), serializeSession(resolved), 'EX', ttlSeconds)
+        redis.set(sessionCacheKey(tokenHash), serializeSession(resolved), 'EX', effectiveTtl)
       ];
       if (typeof redis.sadd === 'function' && typeof redis.expire === 'function') {
         const setKey = userSessionSetKey(resolved.user.id);
-        ops.push(redis.sadd(setKey, tokenHash), redis.expire(setKey, ttlSeconds + 60));
+        ops.push(redis.sadd(setKey, tokenHash), redis.expire(setKey, effectiveTtl + 60));
       }
       await Promise.all(ops);
     } catch {

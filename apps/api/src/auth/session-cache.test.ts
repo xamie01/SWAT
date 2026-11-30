@@ -152,4 +152,22 @@ describe('Redis session cache', () => {
 
     expect(redis.store.has(sessionCacheKey(hashSessionTokenForCache('tok-race')))).toBe(false);
   });
+
+  it('bounds jittered Redis TTL strictly at or below configured ttlSeconds', async () => {
+    const ttls: number[] = [];
+    const redis = {
+      ...fakeRedis(),
+      async set(_key: string, _value: string, _mode: 'EX', seconds: number) {
+        ttls.push(seconds);
+        return 'OK';
+      }
+    };
+    const cache = createRedisSessionCache(redis, { ttlSeconds: 120 });
+    for (let i = 0; i < 20; i += 1) {
+      await cache.resolve(`tok-${i}`, async () => makeResolved(`u-${i}`));
+    }
+    expect(ttls).toHaveLength(20);
+    expect(ttls.every((s) => s >= 84 && s <= 120)).toBe(true);
+    expect(new Set(ttls).size).toBeGreaterThan(1);
+  });
 });

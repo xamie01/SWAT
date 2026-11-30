@@ -63,6 +63,7 @@ initLogger('api');
 
 const app = Fastify({
   trustProxy: package28TrustProxy(limiterConfig),
+  keepAliveTimeout: 65_000,
   disableRequestLogging: process.env.DISABLE_REQUEST_LOGGING === 'true',
   logger: {
     level: process.env.LOG_LEVEL ?? 'info',
@@ -1033,7 +1034,7 @@ app.post('/v1/config', async (req, reply) => {
 // ─── Start ────────────────────────────────────────────────────────────────────
 
 const port = Number(process.env.PORT ?? 3001);
-app.listen({ host: '0.0.0.0', port }).catch((error) => {
+app.listen({ host: '0.0.0.0', port, backlog: 4096 }).catch((error) => {
   app.log.error(error);
   process.exit(1);
 });
