@@ -22,8 +22,12 @@ if (!runDir) {
 }
 
 const metricsPath = join(runDir, 'metrics.ndjson');
-const summaryPath = join(runDir, 'summary.json');
-const reportPath = join(runDir, 'report.json');
+const summaryPath = existsSync(join(runDir, 'k6-summary.json'))
+  ? join(runDir, 'k6-summary.json')
+  : join(runDir, 'summary.json');
+const reportPath = existsSync(join(runDir, 'assessment.json'))
+  ? join(runDir, 'assessment.json')
+  : join(runDir, 'report.json');
 
 const samples = readFileSync(metricsPath, 'utf8')
   .split('\n')
@@ -166,13 +170,20 @@ if (summary?.metrics) {
   const read = summary.metrics['application_latency{kind:read}']?.values;
   const write = summary.metrics['application_latency{kind:write}']?.values;
   const failed = summary.metrics.http_req_failed?.values;
+  const throttled = summary.metrics.application_throttled?.values;
+  const refused = summary.metrics.application_refused?.values;
+  const unavailable = summary.metrics.application_unavailable?.values;
+  const reqs = summary.metrics.http_reqs?.values;
+  const wq = summary.metrics['queue_admitted{lane:wallet}']?.values;
+  const tq = summary.metrics['queue_admitted{lane:token}']?.values;
   const vus = summary.metrics.vus?.values;
   console.log('');
   console.log('--- 4. k6 Load & Latency Summary ---');
-  console.log(`  Peak VUs  : ${vus?.max ?? 'n/a'}`);
-  console.log(`  HTTP Fail : ${failed ? (failed.rate * 100).toFixed(3) + '%' : 'n/a'}`);
-  if (read) console.log(`  Read      : p50=${read.med?.toFixed(1)}ms | p95=${read['p(95)']?.toFixed(1)}ms | max=${read.max?.toFixed(1)}ms`);
-  if (write) console.log(`  Write     : p50=${write.med?.toFixed(1)}ms | p95=${write['p(95)']?.toFixed(1)}ms | max=${write.max?.toFixed(1)}ms`);
+  console.log(`  Peak VUs  : ${vus?.max ?? 'n/a'} | Total HTTP: ${reqs?.count ?? 'n/a'} (${reqs?.rate ? reqs.rate.toFixed(1) + ' req/s' : 'n/a'})`);
+  console.log(`  HTTP Fail : ${failed ? (failed.rate * 100).toFixed(3) + '%' : 'n/a'} | Throttled(429): ${throttled ? (throttled.rate * 100).toFixed(3) + '%' : 'n/a'} | Unavailable(5xx): ${unavailable ? (unavailable.rate * 100).toFixed(3) + '%' : 'n/a'} | Refused: ${refused ? (refused.rate * 100).toFixed(3) + '%' : 'n/a'}`);
+  console.log(`  Queues    : wallet=${wq?.count ?? 'n/a'} | token=${tq?.count ?? 'n/a'}`);
+  if (read) console.log(`  Read      : p50=${read.med?.toFixed(1)}ms | p95=${read['p(95)']?.toFixed(1)}ms | p99=${read['p(99)']?.toFixed(1)}ms | max=${read.max?.toFixed(1)}ms`);
+  if (write) console.log(`  Write     : p50=${write.med?.toFixed(1)}ms | p95=${write['p(95)']?.toFixed(1)}ms | p99=${write['p(99)']?.toFixed(1)}ms | max=${write.max?.toFixed(1)}ms`);
 }
 
 if (report) {
