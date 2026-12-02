@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { UserScope } from '@swat/db';
 
 export type UserCacheResource =
@@ -5,14 +6,19 @@ export type UserCacheResource =
   | 'signals'
   | 'exec_settings'
   | 'wallets_list'
-  | 'positions';
+  | 'positions'
+  | 'masters'
+  | 'balances'
+  | 'history';
 
 export const USER_CACHE_RESOURCES: readonly UserCacheResource[] = [
   'feed',
   'signals',
   'exec_settings',
   'wallets_list',
-  'positions'
+  'positions',
+  'masters',
+  'balances'
 ] as const;
 
 export interface UserCacheRedis {
@@ -29,9 +35,14 @@ export interface UserReadCache {
     options?: {
       readonly matchMeta?: unknown;
       readonly ttlSeconds?: number;
+      readonly subKey?: string;
     }
   ): Promise<T>;
-  invalidateUser(userId: string, resources?: readonly UserCacheResource[]): Promise<void>;
+  invalidateUser(
+    userId: string,
+    resources?: readonly UserCacheResource[],
+    options?: { readonly subKeys?: readonly string[] }
+  ): Promise<void>;
   invalidateUsers(userIds: readonly string[], resources?: readonly UserCacheResource[]): Promise<void>;
 }
 
@@ -62,6 +73,12 @@ function defaultTtlFor(resource: UserCacheResource): number {
       return readTtlEnv('USER_CACHE_WALLETS_TTL_SECONDS', 10);
     case 'exec_settings':
       return readTtlEnv('USER_CACHE_SETTINGS_TTL_SECONDS', 15);
+    case 'masters':
+      return readTtlEnv('USER_CACHE_MASTERS_TTL_SECONDS', 15);
+    case 'balances':
+      return readTtlEnv('USER_CACHE_BALANCES_TTL_SECONDS', 30);
+    case 'history':
+      return readTtlEnv('USER_CACHE_HISTORY_TTL_SECONDS', 15);
   }
 }
 
@@ -71,8 +88,15 @@ function assertValidUserId(userId: string): void {
   }
 }
 
-export function userReadCacheKey(userId: string, resource: UserCacheResource): string {
+function hashSubKey(subKey: string): string {
+  return createHash('sha256').update(subKey).digest('base64url').slice(0, 16);
+}
+
+export function userReadCacheKey(userId: string, resource: UserCacheResource, subKey?: string): string {
   assertValidUserId(userId);
+  if (subKey !== undefined && subKey !== '') {
+    return `${KEY_PREFIX}:${userId}:${resource}:${hashSubKey(subKey)}`;
+  }
   return `${KEY_PREFIX}:${userId}:${resource}`;
 }
 
@@ -103,12 +127,12 @@ export function createUserReadCache(
       scope: UserScope,
       resource: UserCacheResource,
       loader: () => Promise<T>,
-      callOptions: { readonly matchMeta?: unknown; readonly ttlSeconds?: number } = {}
+      callOptions: { readonly matchMeta?: unknown; readonly ttlSeconds?: number; readonly subKey?: string } = {}
     ): Promise<T> {
       if (!scope || typeof scope.userId !== 'string' || scope.userId.trim() === '*') {
         throw new Error('UserReadCache refused cross-tenant scope');
       }
-      const key = userReadCacheKey(scope.userId, resource);
+      const key = userReadCacheKey(scope.userId, resource, callOptions.subKey);
       const ttlSeconds = resolveTtl(resource, callOptions.ttlSeconds);
       if (ttlSeconds <= 0) {
         return loader();
@@ -174,21 +198,27 @@ export function createUserReadCache(
 
     async invalidateUser(
       userId: string,
-      resources: readonly UserCacheResource[] = USER_CACHE_RESOURCES
+      resources: readonly UserCacheResource[] = USER_CACHE_RESOURCES,
+      callOptions?: { readonly subKeys?: readonly string[] }
     ): Promise<void> {
       assertValidUserId(userId);
       if (resources.length === 0) return;
 
+      const subKeys = callOptions?.subKeys?.filter((s) => s.length > 0) ?? [];
       const keys: string[] = [];
       for (const resource of resources) {
-        const key = userReadCacheKey(userId, resource);
-        epochs.set(key, (epochs.get(key) ?? 0) + 1);
-        for (const flightKey of inFlight.keys()) {
-          if (flightKey === key || flightKey.startsWith(`${key}::`)) {
-            inFlight.delete(flightKey);
+        const targets = subKeys.length > 0 && resource === 'history'
+          ? subKeys.map((sk) => userReadCacheKey(userId, resource, sk))
+          : [userReadCacheKey(userId, resource)];
+        for (const key of targets) {
+          epochs.set(key, (epochs.get(key) ?? 0) + 1);
+          for (const flightKey of inFlight.keys()) {
+            if (flightKey === key || flightKey.startsWith(`${key}::`)) {
+              inFlight.delete(flightKey);
+            }
           }
+          keys.push(key);
         }
-        keys.push(key);
       }
 
       if (canDel && redis?.del && keys.length > 0) {

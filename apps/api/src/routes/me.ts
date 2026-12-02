@@ -587,17 +587,23 @@ export async function registerMeRoutes(
       return reply.send({ masters: [] });
     }
 
-    const userOverrides = await runScopedRead<{
-      wallet_address: string;
-      label: string | null;
-      state: string;
-    }>(
-      scope,
-      `SELECT wallet_address, label, state
-         FROM user_wallet_subscriptions
-        WHERE user_id = $1 AND wallet_address = ANY($2)`,
-      [scope.userId, globalMasters.map((m) => m.address)]
-    );
+    const loadOverrides = () =>
+      runScopedRead<{
+        wallet_address: string;
+        label: string | null;
+        state: string;
+      }>(
+        scope,
+        `SELECT wallet_address, label, state
+           FROM user_wallet_subscriptions
+          WHERE user_id = $1 AND wallet_address = ANY($2)`,
+        [scope.userId, globalMasters.map((m) => m.address)]
+      );
+    const userOverrides = options.userCache
+      ? await options.userCache.getOrLoad(scope, 'masters', loadOverrides, {
+          matchMeta: globalMasters.map((m) => m.address).join(',')
+        })
+      : await loadOverrides();
     const overrideByAddress = new Map(userOverrides.map((u) => [u.wallet_address, u]));
 
     return reply.send({
@@ -772,7 +778,12 @@ export async function registerMeRoutes(
       }
 
       // Synchronous read-after-write cache invalidation BEFORE responding HTTP 200/201.
-      await options.userCache?.invalidateUser(scope.userId, ['wallets_list', 'feed', 'signals']);
+      await Promise.all([
+        options.userCache?.invalidateUser(scope.userId, ['wallets_list', 'feed', 'signals', 'masters']),
+        options.userCache?.invalidateUser(scope.userId, ['history'], {
+          subKeys: [parsed.data.address, resolved.prefixed]
+        })
+      ]);
       await options.publishUserEvent?.(scope.userId, { type: 'wallets_changed' });
 
       return reply.code(result.subscriptionCreated ? 201 : 200).send({
@@ -822,7 +833,12 @@ export async function registerMeRoutes(
           throw err;
         }
       }
-      await options.userCache?.invalidateUser(scope.userId, ['wallets_list', 'feed', 'signals']);
+      await Promise.all([
+        options.userCache?.invalidateUser(scope.userId, ['wallets_list', 'feed', 'signals', 'masters']),
+        options.userCache?.invalidateUser(scope.userId, ['history'], {
+          subKeys: [address, candidate]
+        })
+      ]);
       await options.publishUserEvent?.(scope.userId, { type: 'wallets_changed' });
       return reply.send({ ok: true, state: result.subscription.state });
     } catch (error) {
@@ -890,19 +906,57 @@ export async function registerMeRoutes(
   }
 
   app.get('/v1/me/wallets/:address/history', async (request, reply) => {
-    const gate = await requireSubscription(request, reply);
-    if (!gate) return;
-    // `transactions` carries in/out amounts, not a single `amount_usd`.
-    const rows = await runScopedRead(gate.scope,
-      `SELECT signature, chain, direction, target_token, token_in, token_out,
+    const scope = requireUser(request, reply);
+    if (!scope) return;
+    const { address } = request.params as { address: string };
+    class NotSubscribedHistoryError extends Error {}
+    const historySql = `SELECT signature, chain, direction, target_token, token_in, token_out,
               amount_in_usd, amount_out_usd, timestamp
          FROM transactions
         WHERE wallet_address = $1
         ORDER BY timestamp DESC
-        LIMIT 200`,
-      [gate.address]
-    );
-    return reply.send({ transactions: rows });
+        LIMIT 200`;
+
+    const loadHistory = async () => {
+      const withReadTx = optionalDbFn('withTenantReadTransaction') as (<X>(
+        s: UserScope,
+        op: (client: { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }> }) => Promise<X>
+      ) => Promise<X>) | null;
+      const subscribedWithClient = optionalDbFn('isSubscribedWithClient') as ((
+        client: unknown,
+        s: UserScope,
+        addr: string
+      ) => Promise<boolean>) | null;
+
+      if (withReadTx && subscribedWithClient) {
+        return withReadTx(scope, async (client) => {
+          if (!(await subscribedWithClient(client, scope, address))) {
+            throw new NotSubscribedHistoryError();
+          }
+          const result = await client.query(historySql, [address]);
+          return { transactions: result.rows };
+        });
+      }
+
+      if (!(await isSubscribed(scope, address))) {
+        throw new NotSubscribedHistoryError();
+      }
+      // `transactions` carries in/out amounts, not a single `amount_usd`.
+      const rows = await runScopedRead(scope, historySql, [address]);
+      return { transactions: rows };
+    };
+
+    try {
+      const payload = options.userCache
+        ? await options.userCache.getOrLoad(scope, 'history', loadHistory, { subKey: address })
+        : await loadHistory();
+      return reply.send(payload);
+    } catch (error) {
+      if (error instanceof NotSubscribedHistoryError) {
+        return reply.code(404).send({ error: 'Not found' });
+      }
+      throw error;
+    }
   });
 
   app.get('/v1/me/wallets/:address/holdings', async (request, reply) => {

@@ -376,10 +376,15 @@ async function assessStoredCap(
   scope: ScopeLike,
   settings: StoredExecutionSettings,
   requestedCap: number,
-  log: { warn: (obj: unknown, message: string) => void }
+  log: { warn: (obj: unknown, message: string) => void },
+  userCache?: UserReadCache
 ): Promise<PositionCapAssessmentLike | null> {
   try {
-    const balances = await deps.listUserBalances(scope);
+    const balances = userCache
+      ? await userCache.getOrLoad(scope as Parameters<UserReadCache['getOrLoad']>[0], 'balances', () =>
+          deps.listUserBalances(scope)
+        )
+      : await deps.listUserBalances(scope);
     return deps.assessPositionCap({
       requestedCap,
       balancesUsd: balancesUsdByChain(deps, balances),
@@ -461,7 +466,8 @@ export async function registerExecutionSettingsRoutes(
           scope,
           settings,
           settings.maxConcurrentPositions,
-          request.log
+          request.log,
+          runtimeOptions?.userCache
         );
       }
       return { settings, chains, positionCap };
@@ -534,7 +540,8 @@ export async function registerExecutionSettingsRoutes(
       scope,
       settings,
       parsed.data.maxConcurrentPositions ?? settings.maxConcurrentPositions,
-      request.log
+      request.log,
+      runtimeOptions?.userCache
     );
     return reply.send({ settings, positionCap });
   });

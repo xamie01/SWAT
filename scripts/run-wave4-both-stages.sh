@@ -140,8 +140,13 @@ TAIL_B_PID=""
 stop_pid() {
   local p="${1:-}"
   if [[ -n "$p" ]] && kill -0 "$p" 2>/dev/null; then
+    pkill -TERM -P "$p" 2>/dev/null || true
     kill -TERM "$p" 2>/dev/null || true
-    sleep 1
+    for _ in $(seq 1 40); do
+      kill -0 "$p" 2>/dev/null || break
+      sleep 0.1
+    done
+    pkill -KILL -P "$p" 2>/dev/null || true
     kill -KILL "$p" 2>/dev/null || true
     wait "$p" 2>/dev/null || true
   fi
@@ -151,6 +156,8 @@ cleanup_stage_b_daemons() {
   for p in "$STAGE_A_PID" "$STAGE_B_PID" "$WORKER_PID" "$API_PID" "$TAIL_A_PID" "$TAIL_B_PID"; do
     stop_pid "$p"
   done
+  pkill -f "$SWAT_DIR/apps/api/dist/cluster.js" >/dev/null 2>&1 || true
+  pkill -f "$SWAT_DIR/apps/api/dist/index.js" >/dev/null 2>&1 || true
   if [[ -s "$PGB_DIR/load-pgbouncer.pid" ]]; then
     local pgb_pid
     pgb_pid="$(cat "$PGB_DIR/load-pgbouncer.pid" 2>/dev/null || true)"
@@ -166,7 +173,14 @@ echo "=== [2/5] Provisioning dedicated Stage B isolated containers (PG16 + Redis
 docker rm -f swat-w4-load-pg swat-w4-load-redis swat-w4-load-cache-redis >/dev/null 2>&1 || true
 docker network rm swat-w4-load-net >/dev/null 2>&1 || true
 pkill -f '[l]oad-pgbouncer.ini' >/dev/null 2>&1 || true
+pkill -f "$SWAT_DIR/apps/api/dist/cluster.js" >/dev/null 2>&1 || true
+pkill -f "$SWAT_DIR/apps/api/dist/index.js" >/dev/null 2>&1 || true
+pkill -f "$SWAT_DIR/scripts/wave4-load-fixture-worker.ts" >/dev/null 2>&1 || true
 sleep 0.5
+if curl -s -o /dev/null "http://127.0.0.1:${API_PORT}/v1/health" 2>/dev/null; then
+  echo "Port 127.0.0.1:${API_PORT} is already in use by an unrelated process; stop it before running Wave 4." >&2
+  exit 1
+fi
 
 docker network create --driver bridge \
   --opt "com.docker.network.bridge.enable_ip_masquerade=false" \
@@ -176,26 +190,30 @@ docker network create --driver bridge \
 
 HOST_MEM_KB="$(awk '/MemTotal:/ {print $2}' /proc/meminfo)"
 if [[ "${HOST_MEM_KB:-0}" -ge 12000000 ]]; then
-  LOAD_MEM_BYTES=4294967296
+  LOAD_MEM_BYTES=5368709120
   LOAD_RD_MEM_BYTES=2147483648
+  LOAD_SHM_SIZE="512m"
+  LOAD_PGDATA_TMPFS="1536m"
   LOAD_PG_CPUS=4
-  PG_SHARED_BUFFERS="1536MB"
+  PG_SHARED_BUFFERS="768MB"
   PG_WORK_MEM="8MB"
   PG_MAX_WAL_SIZE="2GB"
   API_MAX_OLD_SPACE=512
   API_WORKERS_DEFAULT=4
-  API_DB_POOL_MAX=25
-  AUTH_POOL_MAX=30
+  API_DB_POOL_MAX=20
+  AUTH_POOL_MAX=20
 else
   LOAD_MEM_BYTES=1400m
   LOAD_RD_MEM_BYTES=512m
+  LOAD_SHM_SIZE="256m"
+  LOAD_PGDATA_TMPFS="1024m"
   LOAD_PG_CPUS=4
   PG_SHARED_BUFFERS="384MB"
   PG_WORK_MEM="4MB"
   PG_MAX_WAL_SIZE="1GB"
   API_MAX_OLD_SPACE=256
   API_WORKERS_DEFAULT=2
-  API_DB_POOL_MAX=20
+  API_DB_POOL_MAX=15
   AUTH_POOL_MAX=15
 fi
 docker run -d --name swat-w4-load-pg \
@@ -205,9 +223,9 @@ docker run -d --name swat-w4-load-pg \
   --cap-drop=ALL \
   --security-opt=no-new-privileges \
   --memory="$LOAD_MEM_BYTES" --memory-swap="$LOAD_MEM_BYTES" \
-  --shm-size=256m \
+  --shm-size="$LOAD_SHM_SIZE" \
   --cpus="$LOAD_PG_CPUS" --pids-limit=512 \
-  --tmpfs "/var/lib/postgresql/data:rw,noexec,nosuid,size=1024m,uid=${PG_UID},gid=${PG_GID},mode=0700" \
+  --tmpfs "/var/lib/postgresql/data:rw,noexec,nosuid,size=${LOAD_PGDATA_TMPFS},uid=${PG_UID},gid=${PG_GID},mode=0700" \
   --tmpfs "/tmp:rw,noexec,nosuid,size=256m,uid=${PG_UID},gid=${PG_GID}" \
   --tmpfs "/run:rw,noexec,nosuid,size=64m,uid=${PG_UID},gid=${PG_GID}" \
   -p "127.0.0.1:${LOAD_PG_PORT}:5432" \
@@ -226,12 +244,13 @@ docker run -d --name swat-w4-load-pg \
     -c log_lock_waits=on \
     -c deadlock_timeout=1000 \
     -c log_min_duration_statement=200 \
+    -c jit=off \
     -c shared_buffers="$PG_SHARED_BUFFERS" \
     -c work_mem="$PG_WORK_MEM" \
     -c max_wal_size="$PG_MAX_WAL_SIZE" \
     -c checkpoint_completion_target=0.9 \
     -c random_page_cost=1.1 \
-    -c max_connections=300 >/dev/null
+    -c max_connections=350 >/dev/null
 
 docker run -d --name swat-w4-load-redis \
   --network swat-w4-load-net \
@@ -454,11 +473,11 @@ admin_users = wave4_pool_observer
 stats_users = wave4_pool_observer
 pool_mode = transaction
 max_client_conn = 4000
-default_pool_size = 60
-min_pool_size = 15
-reserve_pool_size = 15
-reserve_pool_timeout = 3
-max_db_connections = 100
+default_pool_size = 90
+min_pool_size = 20
+reserve_pool_size = 20
+reserve_pool_timeout = 2
+max_db_connections = 140
 ignore_startup_parameters = extra_float_digits,search_path,timezone
 pidfile = ${PGB_DIR}/load-pgbouncer.pid
 logfile = ${PGB_DIR}/load-pgbouncer.log
@@ -547,8 +566,16 @@ DB_CONNECTION_TIMEOUT_MS="${DB_CONNECTION_TIMEOUT_MS:-15000}" \
 REDIS_URL="redis://127.0.0.1:${LOAD_RD_PORT}/0" \
 REDIS_CACHE_URL="$LOAD_CACHE_REDIS_URL" \
 RATE_LIMIT_USE_REDIS="${RATE_LIMIT_USE_REDIS:-false}" \
-AUTH_SESSION_CACHE_TTL_SECONDS="${AUTH_SESSION_CACHE_TTL_SECONDS:-120}" \
-SHARED_READ_CACHE_TTL_SECONDS="${SHARED_READ_CACHE_TTL_SECONDS:-12}" \
+AUTH_SESSION_CACHE_TTL_SECONDS="${AUTH_SESSION_CACHE_TTL_SECONDS:-300}" \
+SHARED_READ_CACHE_TTL_SECONDS="${SHARED_READ_CACHE_TTL_SECONDS:-30}" \
+USER_CACHE_FEED_TTL_SECONDS="${USER_CACHE_FEED_TTL_SECONDS:-30}" \
+USER_CACHE_SIGNALS_TTL_SECONDS="${USER_CACHE_SIGNALS_TTL_SECONDS:-30}" \
+USER_CACHE_POSITIONS_TTL_SECONDS="${USER_CACHE_POSITIONS_TTL_SECONDS:-30}" \
+USER_CACHE_WALLETS_TTL_SECONDS="${USER_CACHE_WALLETS_TTL_SECONDS:-45}" \
+USER_CACHE_SETTINGS_TTL_SECONDS="${USER_CACHE_SETTINGS_TTL_SECONDS:-60}" \
+USER_CACHE_MASTERS_TTL_SECONDS="${USER_CACHE_MASTERS_TTL_SECONDS:-45}" \
+USER_CACHE_BALANCES_TTL_SECONDS="${USER_CACHE_BALANCES_TTL_SECONDS:-60}" \
+USER_CACHE_HISTORY_TTL_SECONDS="${USER_CACHE_HISTORY_TTL_SECONDS:-30}" \
 DISABLE_REQUEST_LOGGING=true \
 LOG_LEVEL=warn \
 SWAT_API_AUTH_COMPOSITION_MODULE="$LOAD_AUTH_MOD" \

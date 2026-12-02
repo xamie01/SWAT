@@ -153,4 +153,29 @@ describe('UserReadCache (tenant isolation & read-after-write)', () => {
     expect(loaded).toEqual({ positions: [] });
     await expect(cache.invalidateUser(userId, ['positions'])).resolves.toBeUndefined();
   });
+
+  it('isolates subKey resources per tenant and invalidates targeted subKeys', async () => {
+    const redis = mockRedis();
+    const cache = createUserReadCache(redis, { defaultTtls: { history: 30 } });
+    const userId = '66666666-6666-4666-8666-666666666666';
+
+    let v1 = 1;
+    let v2 = 10;
+    const loadA = vi.fn(async () => ({ wallet: 'A', v: v1 }));
+    const loadB = vi.fn(async () => ({ wallet: 'B', v: v2 }));
+
+    expect(await cache.getOrLoad(scope(userId), 'history', loadA, { subKey: 'wallet-a' })).toEqual({ wallet: 'A', v: 1 });
+    expect(await cache.getOrLoad(scope(userId), 'history', loadB, { subKey: 'wallet-b' })).toEqual({ wallet: 'B', v: 10 });
+    expect(await cache.getOrLoad(scope(userId), 'history', loadA, { subKey: 'wallet-a' })).toEqual({ wallet: 'A', v: 1 });
+    expect(loadA).toHaveBeenCalledTimes(1);
+
+    v1 = 2;
+    v2 = 20;
+    await cache.invalidateUser(userId, ['history'], { subKeys: ['wallet-a'] });
+
+    expect(await cache.getOrLoad(scope(userId), 'history', loadA, { subKey: 'wallet-a' })).toEqual({ wallet: 'A', v: 2 });
+    expect(await cache.getOrLoad(scope(userId), 'history', loadB, { subKey: 'wallet-b' })).toEqual({ wallet: 'B', v: 10 });
+    expect(loadA).toHaveBeenCalledTimes(2);
+    expect(loadB).toHaveBeenCalledTimes(1);
+  });
 });

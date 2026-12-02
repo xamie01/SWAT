@@ -17,10 +17,31 @@ if (cluster.isPrimary && workerCount > 1) {
   });
   const shutdown = (sig: NodeJS.Signals) => {
     shuttingDown = true;
-    for (const id of Object.keys(cluster.workers ?? {})) {
-      cluster.workers?.[id]?.process.kill(sig);
+    const active = Object.values(cluster.workers ?? {}).filter((w): w is NonNullable<typeof w> => Boolean(w));
+    if (active.length === 0) {
+      process.exit(0);
+      return;
     }
-    setTimeout(() => process.exit(0), 2000).unref();
+    let remaining = active.length;
+    for (const worker of active) {
+      worker.once('exit', () => {
+        remaining -= 1;
+        if (remaining <= 0) {
+          process.exit(0);
+        }
+      });
+      worker.process.kill(sig);
+    }
+    setTimeout(() => {
+      for (const worker of active) {
+        try {
+          worker.process.kill('SIGKILL');
+        } catch {
+          // Worker already exited.
+        }
+      }
+      process.exit(0);
+    }, 3000).unref();
   };
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT', () => shutdown('SIGINT'));
