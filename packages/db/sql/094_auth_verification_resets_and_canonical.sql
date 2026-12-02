@@ -51,6 +51,21 @@ ALTER TABLE public.user_password_resets FORCE ROW LEVEL SECURITY;
 
 REVOKE ALL ON public.user_email_canonicals, public.user_password_resets FROM PUBLIC;
 
+-- Allow table owner / SECURITY DEFINER runtime owner (swat_migrator) to maintain
+-- identity verification & password reset companion tables under FORCE RLS.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'swat_migrator') THEN
+    DROP POLICY IF EXISTS user_email_canonicals_owner_094 ON public.user_email_canonicals;
+    CREATE POLICY user_email_canonicals_owner_094 ON public.user_email_canonicals
+      FOR ALL TO swat_migrator USING (true) WITH CHECK (true);
+
+    DROP POLICY IF EXISTS user_password_resets_owner_094 ON public.user_password_resets;
+    CREATE POLICY user_password_resets_owner_094 ON public.user_password_resets
+      FOR ALL TO swat_migrator USING (true) WITH CHECK (true);
+  END IF;
+END $$;
+
 -- Idempotent non-locking backfill of existing users' canonical emails.
 INSERT INTO public.user_email_canonicals (
   user_id, raw_email, canonical_email, email_verified_at
@@ -85,24 +100,11 @@ BEGIN
     c.user_id,
     c.raw_email,
     c.canonical_email,
-    COALESCE(c.email_verified_at, u.email_verified_at)
+    c.email_verified_at
   FROM public.user_email_canonicals c
-  JOIN public.users u ON u.id = c.user_id
   WHERE c.canonical_email = lower(p_canonical)
      OR lower(c.raw_email) = lower(p_canonical)
   LIMIT 1;
-
-  IF NOT FOUND THEN
-    RETURN QUERY
-    SELECT
-      u.id,
-      lower(u.email::text),
-      lower(u.email::text),
-      u.email_verified_at
-    FROM public.users u
-    WHERE lower(u.email::text) = lower(p_canonical)
-    LIMIT 1;
-  END IF;
 END;
 $$;
 
@@ -161,14 +163,33 @@ $$;
 
 CREATE OR REPLACE FUNCTION public.swat_identity_get_verification_status(p_user_id uuid)
 RETURNS timestamptz
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog
 AS $$
-  SELECT COALESCE(c.email_verified_at, u.email_verified_at)
-  FROM public.users u
-  LEFT JOIN public.user_email_canonicals c ON c.user_id = u.id
-  WHERE u.id = p_user_id;
+DECLARE
+  v_verified timestamptz;
+  v_prev_uid text;
+BEGIN
+  SELECT c.email_verified_at
+    INTO v_verified
+    FROM public.user_email_canonicals c
+   WHERE c.user_id = p_user_id;
+
+  IF v_verified IS NOT NULL THEN
+    RETURN v_verified;
+  END IF;
+
+  v_prev_uid := pg_catalog.current_setting('app.current_user_id', true);
+  PERFORM pg_catalog.set_config('app.current_user_id', p_user_id::text, true);
+  SELECT u.email_verified_at
+    INTO v_verified
+    FROM public.users u
+   WHERE u.id = p_user_id;
+  PERFORM pg_catalog.set_config('app.current_user_id', COALESCE(v_prev_uid, ''), true);
+
+  RETURN v_verified;
+END;
 $$;
 
 CREATE OR REPLACE FUNCTION public.swat_identity_verify_email(p_token_hash bytea)
@@ -180,6 +201,7 @@ AS $$
 DECLARE
   v_uid uuid;
   v_now timestamptz := pg_catalog.clock_timestamp();
+  v_prev_uid text;
 BEGIN
   IF pg_catalog.octet_length(p_token_hash) <> 32 THEN
     RETURN QUERY SELECT false, NULL::uuid;
@@ -200,10 +222,13 @@ BEGIN
     RETURN;
   END IF;
 
+  v_prev_uid := pg_catalog.current_setting('app.current_user_id', true);
+  PERFORM pg_catalog.set_config('app.current_user_id', v_uid::text, true);
   UPDATE public.users u
      SET email_verified_at = COALESCE(u.email_verified_at, v_now),
          updated_at = v_now
    WHERE u.id = v_uid;
+  PERFORM pg_catalog.set_config('app.current_user_id', COALESCE(v_prev_uid, ''), true);
 
   INSERT INTO public.audit_log (actor_type, actor_id, event)
   VALUES ('user', v_uid, 'auth.email_verified');
@@ -227,23 +252,34 @@ DECLARE
   v_uid uuid;
   v_email text;
   v_verified_at timestamptz;
+  v_active boolean := false;
+  v_prev_uid text;
 BEGIN
   IF pg_catalog.octet_length(p_token_hash) <> 32 THEN
     RAISE EXCEPTION 'invalid reset token digest length';
   END IF;
 
-  SELECT u.id, u.email::text, COALESCE(c.email_verified_at, u.email_verified_at)
+  SELECT c.user_id, c.raw_email, c.email_verified_at
     INTO v_uid, v_email, v_verified_at
-    FROM public.users u
-    LEFT JOIN public.user_email_canonicals c ON c.user_id = u.id
-   WHERE u.status = 'active'
-     AND (
-       c.canonical_email = lower(p_canonical_or_raw)
-       OR lower(u.email::text) = lower(p_canonical_or_raw)
-     )
+    FROM public.user_email_canonicals c
+   WHERE c.canonical_email = lower(p_canonical_or_raw)
+      OR lower(c.raw_email) = lower(p_canonical_or_raw)
    LIMIT 1;
 
   IF v_uid IS NULL OR v_verified_at IS NULL THEN
+    RETURN QUERY SELECT false, NULL::uuid, NULL::text;
+    RETURN;
+  END IF;
+
+  v_prev_uid := pg_catalog.current_setting('app.current_user_id', true);
+  PERFORM pg_catalog.set_config('app.current_user_id', v_uid::text, true);
+  SELECT (u.status = 'active')
+    INTO v_active
+    FROM public.users u
+   WHERE u.id = v_uid;
+  PERFORM pg_catalog.set_config('app.current_user_id', COALESCE(v_prev_uid, ''), true);
+
+  IF NOT COALESCE(v_active, false) THEN
     RETURN QUERY SELECT false, NULL::uuid, NULL::text;
     RETURN;
   END IF;
@@ -277,6 +313,7 @@ DECLARE
   v_uid uuid;
   v_now timestamptz := pg_catalog.clock_timestamp();
   v_verified_at timestamptz;
+  v_prev_uid text;
 BEGIN
   IF pg_catalog.octet_length(p_token_hash) <> 32
      OR p_new_password_hash IS NULL
@@ -298,15 +335,22 @@ BEGIN
     RETURN;
   END IF;
 
-  SELECT COALESCE(c.email_verified_at, u.email_verified_at)
+  SELECT c.email_verified_at
     INTO v_verified_at
+    FROM public.user_email_canonicals c
+   WHERE c.user_id = v_uid;
+
+  v_prev_uid := pg_catalog.current_setting('app.current_user_id', true);
+  PERFORM pg_catalog.set_config('app.current_user_id', v_uid::text, true);
+
+  PERFORM 1
     FROM public.users u
-    LEFT JOIN public.user_email_canonicals c ON c.user_id = u.id
    WHERE u.id = v_uid
      AND u.status = 'active'
    FOR UPDATE OF u;
 
   IF NOT FOUND OR v_verified_at IS NULL THEN
+    PERFORM pg_catalog.set_config('app.current_user_id', COALESCE(v_prev_uid, ''), true);
     RETURN QUERY SELECT false, NULL::uuid;
     RETURN;
   END IF;
@@ -320,6 +364,8 @@ BEGIN
      SET revoked_at = v_now
    WHERE s.user_id = v_uid
      AND s.revoked_at IS NULL;
+
+  PERFORM pg_catalog.set_config('app.current_user_id', COALESCE(v_prev_uid, ''), true);
 
   INSERT INTO public.audit_log (actor_type, actor_id, event, ip)
   VALUES ('user', v_uid, 'auth.password_reset_completed', p_ip);

@@ -22,7 +22,7 @@ export const REVIEWED_090_CHECKSUM = 'edff459ad1430b7241588db4a33883afaad353348b
 export const REVIEWED_091_CHECKSUM = '35ab21412baa5f140f081875d650c9fdaca3d1edcca4bc17e9da8af33356f8fd';
 export const REVIEWED_092_CHECKSUM = '91f7911e97344a6c18dbdd52653c3522e2a5b8a9f0dd16232e50689a89920b9f';
 export const REVIEWED_093_CHECKSUM = 'f38e888cbd7b74f2f00a66a50f6d72fdee3815f3a6dfa5773b97f261fe621404';
-export const REVIEWED_094_CHECKSUM = 'b599c2f0279049a4c9d347ba8c185e10a088ea9416f2b43d3f2ca07ec1da9df8';
+export const REVIEWED_094_CHECKSUM = '73386638ea178b4b59a1b34967eea38d9cb309b7df1ab284d6ae967d51965117';
 export type MigrationIdentity = { readonly file: string; readonly checksum: string };
 export type MigrationSelectionProposal = {
   readonly version: 1;
