@@ -1,5 +1,10 @@
 import Fastify from 'fastify';
 import { describe, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+  process.env.DATABASE_URL ??= 'postgres://swat:swat@127.0.0.1:5432/swat_route_tests';
+});
+
 import { registerMeRoutes, type StoredWithdrawalOtp } from './me.js';
 
 // The sequential harness blocks all unmocked database/network access.

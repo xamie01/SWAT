@@ -34,6 +34,11 @@ function billingStatus(overrides: Partial<UserBillingStatus> = {}): UserBillingS
   };
 }
 
+const VALID_SOLANA_SIG = '5'.repeat(88);
+const VALID_SOLANA_SIG_DUP = '4'.repeat(88);
+const VALID_SOLANA_WALLET = 'So11111111111111111111111111111111111111112';
+const VALID_POLYGON_HASH = `0x${'1'.repeat(64)}`;
+
 async function harness(overrides: Partial<BillingDependencies> = {}): Promise<Harness> {
   const deps = {
     createPaymentIntent: vi.fn(async (_scope, planId) => ({
@@ -71,8 +76,15 @@ async function harness(overrides: Partial<BillingDependencies> = {}): Promise<Ha
     runTierDowngradeSweep: vi.fn(async () => ({ downgradedCount: 0, downgradedUserIds: [] })),
     verifyOnChainPayment: vi.fn(async () => ({
       verified: true,
-      payerAddress: '0xPayerWallet',
+      payerAddress: VALID_SOLANA_WALLET,
       amountUsdc: 35
+    })),
+    listAuthWallets: vi.fn(async () => [{ address: VALID_SOLANA_WALLET, chainKind: 'solana' }]),
+    findPaymentIntentByMemo: vi.fn(async () => ({
+      userId: USER_A,
+      status: 'pending',
+      planId: 'operator_monthly',
+      expiresAt: new Date(Date.now() + 60_000)
     })),
     ...overrides
   } as unknown as Harness['deps'];
@@ -205,7 +217,7 @@ describe('Billing Routes', () => {
         headers: { 'x-test-user': USER_A },
         payload: {
           chain: 'polygon',
-          txHash: '0x1234567890abcdef1234567890abcdef',
+          txHash: VALID_POLYGON_HASH,
           planId: 'operator_monthly'
         }
       });
@@ -224,7 +236,7 @@ describe('Billing Routes', () => {
         headers: { 'x-test-user': USER_A },
         payload: {
           chain: 'solana',
-          txHash: '5NfD9fH2X87qABCDEF1234567890abcdef',
+          txHash: VALID_SOLANA_SIG,
           planId: 'operator_monthly',
           memo: 'SWAT-1111ABCD'
         }
@@ -241,7 +253,7 @@ describe('Billing Routes', () => {
     it('returns 409 Conflict on duplicate transaction replay', async () => {
       const { app } = await harness({
         recordCryptoPaymentAndGrantTier: vi.fn().mockRejectedValue(
-          new DuplicatePaymentTransactionError('solana', '5NfD9fH2X87qABCDEF1234567890abcdef')
+          new DuplicatePaymentTransactionError('solana', VALID_SOLANA_SIG_DUP)
         )
       });
 
@@ -251,7 +263,7 @@ describe('Billing Routes', () => {
         headers: { 'x-test-user': USER_A },
         payload: {
           chain: 'solana',
-          txHash: '5NfD9fH2X87qABCDEF1234567890abcdef',
+          txHash: VALID_SOLANA_SIG_DUP,
           planId: 'operator_monthly'
         }
       });
@@ -265,7 +277,8 @@ describe('Billing Routes', () => {
         findPaymentIntentByMemo: vi.fn().mockResolvedValue({
           userId: 'other-user-uuid',
           status: 'pending',
-          planId: 'operator_monthly'
+          planId: 'operator_monthly',
+          expiresAt: new Date(Date.now() + 60_000)
         })
       });
 
@@ -275,7 +288,7 @@ describe('Billing Routes', () => {
         headers: { 'x-test-user': USER_A },
         payload: {
           chain: 'solana',
-          txHash: '5NfD9fH2X87qABCDEF1234567890abcdef',
+          txHash: VALID_SOLANA_SIG,
           planId: 'operator_monthly',
           memo: 'SWAT-OTHER-USER'
         }
@@ -315,7 +328,7 @@ describe('Billing Routes', () => {
     });
 
     it('rejects un-memoed payment if sender address is not linked to account (API-01 / OWA-03)', async () => {
-      const { app } = await harness({
+      const { app, deps } = await harness({
         verifyOnChainPayment: vi.fn().mockResolvedValue({ verified: true, payerAddress: '0xUnlinkedPayer', amountUsdc: 35 }),
         listAuthWallets: vi.fn().mockResolvedValue([{ address: '0xDifferentWallet', chainKind: 'evm' }])
       });
@@ -326,13 +339,14 @@ describe('Billing Routes', () => {
         headers: { 'x-test-user': USER_A },
         payload: {
           chain: 'polygon',
-          txHash: '0x1234567890abcdef1234567890abcdef',
+          txHash: VALID_POLYGON_HASH,
           planId: 'operator_monthly'
         }
       });
 
-      expect(res.statusCode).toBe(403);
-      expect(res.json().error).toBe('Forbidden');
+      expect(res.statusCode).toBe(422);
+      expect(res.json().error).toBe('payment-attribution-unsupported');
+      expect(deps.recordCryptoPaymentAndGrantTier).not.toHaveBeenCalled();
     });
   });
 

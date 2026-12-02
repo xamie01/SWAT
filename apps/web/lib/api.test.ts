@@ -94,8 +94,10 @@ describe('buildApiRequestInit', () => {
 });
 
 describe('resolveApiBase', () => {
-  it('prefers the configured URL and strips trailing slashes', () => {
-    expect(resolveApiBase(null, 'https://api.example.com/')).toBe('https://api.example.com');
+  it('prefers the configured URL in browser context and strips trailing slashes', () => {
+    expect(resolveApiBase({ protocol: 'https:', hostname: 'app.example.com' }, 'https://api.example.com/')).toBe(
+      'https://api.example.com'
+    );
   });
 
   it('returns relative origin for browser execution so Next.js rewrites proxy requests', () => {
@@ -104,7 +106,7 @@ describe('resolveApiBase', () => {
   });
 
   it('falls back to internal backend URL when there is no window (SSR)', () => {
-    expect(resolveApiBase(null, undefined)).toMatch(/http:\/\/(localhost|75\.119\.151\.184):3001/);
+    expect(resolveApiBase(null, undefined)).toMatch(/^http:\/\/(localhost|127\.0\.0\.1):3001$/);
   });
 });
 

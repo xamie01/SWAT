@@ -7,7 +7,7 @@
     "dev": "node --env-file=../../.env ../../scripts/run-web-dev.mjs",
     "lint": "next lint",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "vitest run"
+    "test": "cd ../.. && ./node_modules/.bin/vitest run apps/web"
   },
   "dependencies": {
     "@reown/appkit": "^1.8.24",

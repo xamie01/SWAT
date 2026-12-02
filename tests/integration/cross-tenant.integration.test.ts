@@ -4,7 +4,8 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import cookie from '@fastify/cookie';
 import { Redis } from 'ioredis';
 import { pool } from '../../packages/db/src/client.js';
-import { forUser, listAuthWallets, linkAuthWallet } from '../../packages/db/src/index.js';
+import { forUser, listAuthWallets, linkAuthWallet, type OwnedAuthStore } from '../../packages/db/src/index.js';
+import { loadExternalAuthRuntime } from '../../apps/api/src/auth/auth-runtime.js';
 import { registerAuth, requireUser, requireRole } from '../../apps/api/src/auth/plugin.js';
 import { registerAuthRoutes } from '../../apps/api/src/auth/routes.js';
 
@@ -30,11 +31,13 @@ interface Actor {
   readonly email: string;
   readonly userId: string;
   readonly cookies: string;
+  readonly sessionToken: string;
   readonly csrf: string;
 }
 
 let app: FastifyInstance;
 let redis: Redis;
+let authStore: OwnedAuthStore;
 const createdUserIds: string[] = [];
 
 async function buildApp(): Promise<FastifyInstance> {
@@ -42,12 +45,14 @@ async function buildApp(): Promise<FastifyInstance> {
   await instance.register(cookie);
 
   await registerAuth(instance, {
+    resolveSession: authStore.resolveSession,
     legacyKeyHash: createHash('sha256').update(LEGACY_KEY).digest(),
     isProduction: false,
     consumeSseTicket: async () => false
   });
 
   await registerAuthRoutes(instance, {
+    store: authStore,
     redis,
     isProduction: false,
     domain: DOMAIN,
@@ -89,13 +94,15 @@ async function signup(email: string): Promise<Actor> {
   const setCookies = response.headers['set-cookie'];
   const raw = Array.isArray(setCookies) ? setCookies : [String(setCookies)];
   const cookies = raw.map((c) => c.split(';')[0]).join('; ');
+  const sessionToken = /swat_session=([^;]+)/.exec(cookies)?.[1] ?? '';
   const csrf = /swat_csrf=([^;]+)/.exec(cookies)?.[1] ?? '';
   const userId = (JSON.parse(response.body) as { user: { id: string } }).user.id;
   createdUserIds.push(userId);
-  return { email, userId, cookies, csrf };
+  return { email, userId, cookies, sessionToken, csrf };
 }
 
 beforeAll(async () => {
+  authStore = await loadExternalAuthRuntime(process.env.SWAT_API_AUTH_COMPOSITION_MODULE);
   redis = new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', {
     maxRetriesPerRequest: null
   });
@@ -118,11 +125,11 @@ describe('cross-tenant isolation', () => {
     const bob = await signup(`bob-${randomUUID()}@example.com`);
 
     // Give each a distinct linked wallet, written through the scoped helper.
-    await linkAuthWallet(forUser(alice.userId), {
+    await linkAuthWallet(authStore, alice.sessionToken, {
       chainKind: 'evm',
       address: `0xa${alice.userId.replace(/-/g, '').slice(0, 39)}`
     });
-    await linkAuthWallet(forUser(bob.userId), {
+    await linkAuthWallet(authStore, bob.sessionToken, {
       chainKind: 'evm',
       address: `0xb${bob.userId.replace(/-/g, '').slice(0, 39)}`
     });
@@ -229,12 +236,12 @@ describe('cross-tenant isolation', () => {
     const bob = await signup(`link-b-${randomUUID()}@example.com`);
     const shared = `0xc${alice.userId.replace(/-/g, '').slice(0, 39)}`;
 
-    await linkAuthWallet(forUser(alice.userId), { chainKind: 'evm', address: shared });
+    await linkAuthWallet(authStore, alice.sessionToken, { chainKind: 'evm', address: shared });
 
     // Silently re-pointing a verified wallet would hand over its role as a
     // Stage 4 withdrawal destination.
     await expect(
-      linkAuthWallet(forUser(bob.userId), { chainKind: 'evm', address: shared })
+      linkAuthWallet(authStore, bob.sessionToken, { chainKind: 'evm', address: shared })
     ).rejects.toThrow(/already linked/i);
   });
 
@@ -243,8 +250,8 @@ describe('cross-tenant isolation', () => {
     const address = `0xd${alice.userId.replace(/-/g, '').slice(0, 39)}`;
     const scope = forUser(alice.userId);
 
-    const first = await linkAuthWallet(scope, { chainKind: 'evm', address });
-    const second = await linkAuthWallet(scope, { chainKind: 'evm', address });
+    const first = await linkAuthWallet(authStore, alice.sessionToken, { chainKind: 'evm', address });
+    const second = await linkAuthWallet(authStore, alice.sessionToken, { chainKind: 'evm', address });
 
     expect(second.id).toBe(first.id);
     expect(await listAuthWallets(scope)).toHaveLength(1);

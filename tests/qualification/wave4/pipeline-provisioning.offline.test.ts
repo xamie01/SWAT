@@ -314,7 +314,7 @@ describe('Wave4 pipeline provisioning inert source contract — authored, not ex
     const legacy = receipt.slice(receipt.indexOf('-- Legacy original'), receipt.indexOf('\n ELSE', receipt.indexOf('-- Legacy original')));
     expect(legacy).toContain("original.quote_currency IS DISTINCT FROM (terms->'evidence'->'quoteLeg'->>'currency')");
     expect(legacy).toContain("original.quote_native_quantity IS DISTINCT FROM (terms->'evidence'->'quoteLeg'->>'amount')::numeric");
-    expect(legacy).toContain("original.quote_native_usd_price IS DISTINCT FROM CASE WHEN terms->'evidence'->'quoteLeg'='null'::jsonb THEN NULL::numeric ELSE 1::numeric END");
+    expect(legacy).toContain("original.quote_native_usd_price IS DISTINCT FROM (CASE WHEN terms->'evidence'->'quoteLeg'='null'::jsonb THEN NULL::numeric ELSE 1::numeric END)");
     expect(legacy).toContain('FOR SHARE');
     expect(legacy).not.toMatch(/COALESCE\([^)]*,\s*0|ELSE\s+0::numeric/);
     const replay = body(binding, PIPELINE_WORKER_ROUTINES[5]);
@@ -342,7 +342,7 @@ describe('Wave4 pipeline provisioning inert source contract — authored, not ex
       "original.quote_quantity IS DISTINCT FROM (terms->'evidence'->'quoteLeg'->>'amount')::numeric",
       "original.quote_currency IS DISTINCT FROM (terms->'evidence'->'quoteLeg'->>'currency')",
       "original.quote_native_quantity IS DISTINCT FROM (terms->'evidence'->'quoteLeg'->>'amount')::numeric",
-      "original.quote_native_usd_price IS DISTINCT FROM CASE WHEN terms->'evidence'->'quoteLeg'='null'::jsonb THEN NULL::numeric ELSE 1::numeric END",
+      "original.quote_native_usd_price IS DISTINCT FROM (CASE WHEN terms->'evidence'->'quoteLeg'='null'::jsonb THEN NULL::numeric ELSE 1::numeric END)",
       "original.price_usd IS DISTINCT FROM (terms->'evidence'->>'priceUsd')::numeric",
       "original.fee_usd IS DISTINCT FROM (terms->'evidence'->>'feeUsd')::numeric",
       'original.occurred_at IS DISTINCT FROM occurrence'
