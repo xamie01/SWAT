@@ -134,7 +134,8 @@ async function harness(
         tier,
         tierExpiresAt: null,
         role: 'user',
-        status: 'active'
+        status: 'active',
+        emailVerifiedAt: new Date('2026-01-01T00:00:00Z')
       }
     } as never;
   });
@@ -747,7 +748,7 @@ describe('Wave 4b userReadCache integration', () => {
       request.principal = {
         kind: 'user',
         sessionId: 'session-1',
-        user: { id: userId, tier: 'operator', tierExpiresAt: null, role: 'user', status: 'active' }
+        user: { id: userId, tier: 'operator', tierExpiresAt: null, role: 'user', status: 'active', emailVerifiedAt: new Date('2026-01-01T00:00:00Z') }
       } as never;
     });
 

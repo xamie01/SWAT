@@ -5,11 +5,19 @@ import { describe, expect, it } from 'vitest';
 import { loadPackage28LimiterConfig, package28TrustProxy, registerPackage28Limiters } from './package28-limiter.js';
 
 async function server(env: Record<string, string> = {}) {
-  const config = loadPackage28LimiterConfig({ RATE_LIMIT_MAX: '100', AUTH_RATE_LIMIT_MAX: '2', AUTH_ACCOUNT_RATE_LIMIT_MAX: '2', ...env });
+  const config = loadPackage28LimiterConfig({
+    RATE_LIMIT_MAX: '100',
+    AUTH_RATE_LIMIT_MAX: '10',
+    AUTH_ACCOUNT_RATE_LIMIT_MAX: '2',
+    AUTH_DISTRIBUTED_CHALLENGE_MAX: '5',
+    AUTH_WALLET_RATE_LIMIT_MAX: '3',
+    ...env
+  });
   const app = Fastify({ trustProxy: package28TrustProxy(config) });
-  await registerPackage28Limiters(app, config);
+  await registerPackage28Limiters(app, config, { env: { ...env } });
   app.post('/v1/auth/login', async request => ({ email: (request.body as { email: string })?.email }));
   app.post('/v1/auth/signup', async () => ({ ok: true }));
+  app.post('/v1/auth/logout', async () => ({ ok: true }));
   app.get('/v1/auth/me', async () => ({ ok: true }));
   app.post('/v1/auth/wallet/nonce', async () => ({ ok: true }));
   return app;
@@ -93,9 +101,15 @@ describe('package28 limiter', () => {
     }
   });
   it.each([
-    [{}, { max: 300, authIpMax: 10, authAccountMax: 10, trustedProxy: null }],
-    [{ RATE_LIMIT_MAX: '1', AUTH_RATE_LIMIT_MAX: '1', AUTH_ACCOUNT_RATE_LIMIT_MAX: '1' }, { max: 1, authIpMax: 1, authAccountMax: 1, trustedProxy: null }],
-    [{ RATE_LIMIT_MAX: '10000', AUTH_RATE_LIMIT_MAX: '1000', AUTH_ACCOUNT_RATE_LIMIT_MAX: '1000' }, { max: 10000, authIpMax: 1000, authAccountMax: 1000, trustedProxy: null }]
+    [{}, { max: 300, authIpMax: 10, authAccountMax: 10, walletIpMax: 30, distributedChallengeMax: 25, trustedProxy: null }],
+    [
+      { RATE_LIMIT_MAX: '1', AUTH_RATE_LIMIT_MAX: '1', AUTH_ACCOUNT_RATE_LIMIT_MAX: '1', AUTH_WALLET_RATE_LIMIT_MAX: '1', AUTH_DISTRIBUTED_CHALLENGE_MAX: '1' },
+      { max: 1, authIpMax: 1, authAccountMax: 1, walletIpMax: 1, distributedChallengeMax: 1, trustedProxy: null }
+    ],
+    [
+      { RATE_LIMIT_MAX: '10000', AUTH_RATE_LIMIT_MAX: '1000', AUTH_ACCOUNT_RATE_LIMIT_MAX: '1000', AUTH_WALLET_RATE_LIMIT_MAX: '1000', AUTH_DISTRIBUTED_CHALLENGE_MAX: '10000' },
+      { max: 10000, authIpMax: 1000, authAccountMax: 1000, walletIpMax: 1000, distributedChallengeMax: 10000, trustedProxy: null }
+    ]
   ] as const)('loads immutable defaults and inclusive bounds for %j', (env, expected) => {
     const config = loadPackage28LimiterConfig(env);
     expect(config).toEqual(expected);
@@ -118,20 +132,25 @@ describe('package28 limiter', () => {
     expect(ipv6('2001:db8::1', 1)).toBe(false);
     expect(ipv6('2001:db8::2', 0)).toBe(false);
   });
-  it('uses parsed trimmed lower-case account across peers/query/routes', async () => {
-    const app = await server();
+  it('keys fast account lockout by (ip, canonical email) without locking out other IPs, and triggers distributed challenge at threshold', async () => {
+    const app = await server({ AUTH_RATE_LIMIT_MAX: '50', AUTH_ACCOUNT_RATE_LIMIT_MAX: '2', AUTH_DISTRIBUTED_CHALLENGE_MAX: '3' });
     try {
-      for (const [path, email, ip, expected] of [
-        ['/v1/auth/login?x=1', ' User@Example.test ', '192.0.2.1', 200],
-        ['/v1/auth/signup?x=2', 'user@example.test', '192.0.2.2', 200],
-        ['/v1/auth/login?x=3', 'USER@example.test', '192.0.2.3', 429]
-      ] as const) {
-        expect((await app.inject({ method: 'POST', url: path, payload: { email }, remoteAddress: ip })).statusCode).toBe(expected);
-      }
+      // Attacker IP hits fast 2-attempt block on (192.0.2.1, canonical gmail).
+      expect((await app.inject({ method: 'POST', url: '/v1/auth/login', payload: { email: ' User.Name+tag@googlemail.com ' }, remoteAddress: '192.0.2.1' })).statusCode).toBe(200);
+      expect((await app.inject({ method: 'POST', url: '/v1/auth/login', payload: { email: 'username@gmail.com' }, remoteAddress: '192.0.2.1' })).statusCode).toBe(200);
+      expect((await app.inject({ method: 'POST', url: '/v1/auth/login', payload: { email: 'username@gmail.com' }, remoteAddress: '192.0.2.1' })).statusCode).toBe(429);
+
+      // Legitimate user on another IP is NOT locked out after attacker's 2 failures.
+      expect((await app.inject({ method: 'POST', url: '/v1/auth/login', payload: { email: 'username@gmail.com' }, remoteAddress: '192.0.2.2' })).statusCode).toBe(200);
+
+      // Crossing the distributed threshold triggers step-up challenge_required rather than silent outage.
+      const challenged = await app.inject({ method: 'POST', url: '/v1/auth/login', payload: { email: 'username@gmail.com' }, remoteAddress: '192.0.2.3' });
+      expect(challenged.statusCode).toBe(429);
+      expect(challenged.json().code).toBe('challenge_required');
     } finally { await app.close(); }
   });
   it('early IP bucket cannot be evaded with account/header variations or malformed JSON', async () => {
-    const app = await server();
+    const app = await server({ AUTH_RATE_LIMIT_MAX: '2' });
     try {
       expect((await app.inject({ method: 'POST', url: '/v1/auth/login?a=1', headers: { 'content-type': 'application/json', 'x-forwarded-for': '192.0.2.1' }, payload: '{' })).statusCode).toBe(400);
       expect((await app.inject({ method: 'POST', url: '/v1/auth/signup?a=2', headers: { 'x-forwarded-for': '192.0.2.2' }, payload: { email: 'a@example.test' } })).statusCode).toBe(200);
@@ -139,7 +158,7 @@ describe('package28 limiter', () => {
     } finally { await app.close(); }
   });
   it('trusted shared ingress separates clients but ignores forged leftmost forwarded chains', async () => {
-    const app = await server({ RATE_LIMIT_TRUSTED_PROXY: '127.0.0.1' });
+    const app = await server({ RATE_LIMIT_TRUSTED_PROXY: '127.0.0.1', AUTH_RATE_LIMIT_MAX: '2' });
     try {
       const send = (forwarded: string, email: string) => app.inject({ method: 'POST', url: '/v1/auth/login', remoteAddress: '127.0.0.1', headers: { 'x-forwarded-for': forwarded }, payload: { email } });
       expect((await send('192.0.2.1', 'a@example.test')).statusCode).toBe(200);
@@ -152,7 +171,7 @@ describe('package28 limiter', () => {
     const config = loadPackage28LimiterConfig({ RATE_LIMIT_MAX: '100', AUTH_RATE_LIMIT_MAX: '1', AUTH_ACCOUNT_RATE_LIMIT_MAX: '10' });
     const app = Fastify({ trustProxy: package28TrustProxy(config) });
     let authCalls = 0;
-    await registerPackage28Limiters(app, config);
+    await registerPackage28Limiters(app, config, { env: {} });
     app.addHook('onRequest', async () => { authCalls++; });
     await app.register(async scope => {
       scope.post('/v1/auth/login', async () => ({ ok: true }));
@@ -174,18 +193,28 @@ describe('package28 limiter', () => {
       expect((await send('198.51.100.2', 'second@example.test')).statusCode).toBe(429);
     } finally { await app.close(); }
   });
-  it('credential exclusions are path-based but global limiter still covers read/wallet routes', async () => {
-    const app = await server({ RATE_LIMIT_MAX: '3', AUTH_RATE_LIMIT_MAX: '1' });
+  it('separates /v1/auth/logout from login brute-force budget and applies dedicated /v1/auth/wallet/* limit', async () => {
+    const app = await server({ RATE_LIMIT_MAX: '50', AUTH_RATE_LIMIT_MAX: '1', AUTH_WALLET_RATE_LIMIT_MAX: '2' });
     try {
-      expect((await app.inject('/v1/auth/me?q=1')).statusCode).toBe(200);
-      expect((await app.inject('/v1/auth/me?q=2')).statusCode).toBe(200);
-      expect((await app.inject({ method: 'POST', url: '/v1/auth/wallet/nonce?q=3', payload: {} })).statusCode).toBe(200);
-      expect((await app.inject('/v1/auth/me?q=4')).statusCode).toBe(429);
+      expect((await app.inject({ method: 'POST', url: '/v1/auth/logout', payload: {} })).statusCode).toBe(200);
+      expect((await app.inject({ method: 'POST', url: '/v1/auth/logout', payload: {} })).statusCode).toBe(200);
+      expect((await app.inject({ method: 'POST', url: '/v1/auth/login', payload: { email: 'a@example.test' } })).statusCode).toBe(200);
+      expect((await app.inject({ method: 'POST', url: '/v1/auth/login', payload: { email: 'b@example.test' } })).statusCode).toBe(429);
+      // Wallet endpoints use dedicated wallet bucket (2/min) rather than global 50/min or login 1/15m.
+      expect((await app.inject({ method: 'POST', url: '/v1/auth/wallet/nonce', payload: {} })).statusCode).toBe(200);
+      expect((await app.inject({ method: 'POST', url: '/v1/auth/wallet/nonce', payload: {} })).statusCode).toBe(200);
+      expect((await app.inject({ method: 'POST', url: '/v1/auth/wallet/nonce', payload: {} })).statusCode).toBe(429);
     } finally { await app.close(); }
   });
-  it('supports opt-in Redis store configuration without breaking fail-closed semantics when unset', async () => {
+  it('fails startup fast when clustered (API_WORKERS > 1) without Redis URL and supports isolated RATE_LIMIT_REDIS_URL', async () => {
+    const config = loadPackage28LimiterConfig({});
+    const app = Fastify();
+    await expect(registerPackage28Limiters(app, config, { env: { API_WORKERS: '2' } })).rejects.toThrow(
+      'RATE_LIMIT_REDIS_URL or REDIS_URL is required when API_WORKERS > 1 or RATE_LIMIT_USE_REDIS=true'
+    );
+    await app.close();
     const source = readFileSync(new URL('./package28-limiter.ts', import.meta.url), 'utf8');
-    expect(source).toContain("process.env.RATE_LIMIT_USE_REDIS === 'true' && process.env.REDIS_URL");
+    expect(source).toContain('env.RATE_LIMIT_REDIS_URL || env.REDIS_URL');
     expect(source).toContain("await import('ioredis')");
     expect(source).toContain('skipOnError: false');
   });

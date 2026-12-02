@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { chainSchema, type Chain } from '@swat/shared';
-import { requireUser } from '../auth/plugin.js';
+import { requireUser, requireVerifiedEmail } from '../auth/plugin.js';
 import type { UserReadCache } from './user-read-cache.js';
 
 /**
@@ -494,7 +494,7 @@ export async function registerExecutionSettingsRoutes(
    * from a skip reason days later.
    */
   app.patch('/v1/me/execution-settings', async (request, reply) => {
-    const scope = requireUser(request, reply);
+    const scope = requireVerifiedEmail(request, reply);
     if (!scope) return;
     const principal = request.principal;
     const wired = available(reply);
@@ -607,7 +607,7 @@ export async function registerExecutionSettingsRoutes(
    * certification before anything executes.
    */
   const handleChainSettings = async (request: FastifyRequest, reply: FastifyReply) => {
-    const scope = requireUser(request, reply);
+    const scope = requireVerifiedEmail(request, reply);
     if (!scope) return;
     const principal = request.principal;
     if (principal?.kind !== 'user') return reply.code(401).send({ error: 'Unauthorized' });

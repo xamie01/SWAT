@@ -49,7 +49,7 @@ it('preserves CSRF on public wallet verify and stale cookies on login/signup',as
   expect(login.statusCode).toBe(200); expect(login.headers['set-cookie']).toHaveLength(2);
   for(const c of login.headers['set-cookie'] as string[]) expect(c).toMatch(/; Secure(?:;|$)/);
   vi.mocked(s.signup).mockResolvedValue({kind:'issued',user,session:{token:'fixture-new',expiresAt:new Date('2030-01-01')}});
-  expect((await app.inject({method:'POST',url:'/v1/auth/signup',headers:{cookie:'swat_session=stale'},payload:{email:user.email,password:'fixture-password'}})).statusCode).toBe(201);
+  expect((await app.inject({method:'POST',url:'/v1/auth/signup',headers:{cookie:'swat_session=stale'},payload:{email:user.email,password:'fixture-password'}})).statusCode).toBe(202);
  } finally {await app.close();}
 });
 it('real synthetic Solana signature, GETDEL replay and origin binding drive actual wallet API',async()=>{

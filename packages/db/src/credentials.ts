@@ -1,7 +1,50 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import type { Worker } from 'node:worker_threads';
+
 // Native password hashing is loaded only when a password operation is invoked.
 // Importing custody-adjacent code never initializes argon2 or generates material.
 async function passwordHasher() { return import('@node-rs/argon2'); }
+
+export class Argon2OverloadedError extends Error {
+  readonly code = 'ARGON2_OVERLOADED';
+  constructor(message = 'Authentication capacity saturated; retry shortly') {
+    super(message);
+    this.name = 'Argon2OverloadedError';
+  }
+}
+
+interface Argon2WorkerTask {
+  readonly id: number;
+  readonly op: 'hash' | 'verify';
+  readonly arg1: string;
+  readonly arg2?: string;
+  readonly resolve: (value: string | boolean) => void;
+  readonly reject: (reason: unknown) => void;
+}
+
+const ARGON2_WORKER_SCRIPT = `
+  (async () => {
+    const { parentPort, workerData } = await import('node:worker_threads');
+    const argon2 = await import(workerData.argon2Url);
+    if (!parentPort) return;
+    parentPort.on('message', async (msg) => {
+      try {
+        const result = msg.op === 'hash'
+          ? await argon2.hash(msg.arg1, msg.options)
+          : await argon2.verify(msg.arg1, msg.arg2);
+        parentPort.postMessage({ id: msg.id, ok: true, result });
+      } catch (err) {
+        parentPort.postMessage({
+          id: msg.id,
+          ok: false,
+          error: err instanceof Error ? err.message : String(err)
+        });
+      }
+    });
+  })().catch((err) => {
+    setImmediate(() => { throw err; });
+  });
+`;
 
 /**
  * Credential primitives shared by passwords, session tokens, and API keys.
@@ -32,6 +75,144 @@ const ARGON2_OPTIONS = {
   parallelism: 1
 } as const;
 
+interface PoolWorkerSlot {
+  worker: Worker;
+  busy: boolean;
+  currentTask: Argon2WorkerTask | null;
+}
+
+let poolInitPromise: Promise<readonly PoolWorkerSlot[] | null> | null = null;
+let poolSlots: PoolWorkerSlot[] = [];
+const pendingTasks: Argon2WorkerTask[] = [];
+let nextTaskId = 1;
+
+function maxArgon2Workers(): number {
+  const raw = Number(process.env.ARGON2_WORKERS ?? '');
+  if (Number.isInteger(raw) && raw >= 1 && raw <= 16) return raw;
+  return 4;
+}
+
+function maxArgon2Queue(): number {
+  const raw = Number(process.env.ARGON2_MAX_QUEUE ?? '64');
+  return Number.isInteger(raw) && raw >= 1 && raw <= 1024 ? raw : 64;
+}
+
+function pumpArgon2Queue(): void {
+  while (pendingTasks.length > 0) {
+    const idleSlot = poolSlots.find((s) => !s.busy);
+    if (!idleSlot) return;
+    const task = pendingTasks.shift()!;
+    idleSlot.busy = true;
+    idleSlot.currentTask = task;
+    idleSlot.worker.ref();
+    idleSlot.worker.postMessage({
+      id: task.id,
+      op: task.op,
+      arg1: task.arg1,
+      arg2: task.arg2,
+      options: ARGON2_OPTIONS
+    });
+  }
+}
+
+async function ensureWorkerPool(): Promise<readonly PoolWorkerSlot[] | null> {
+  if (process.env.ARGON2_DISABLE_WORKERS === 'true') return null;
+  if (poolSlots.length > 0) return poolSlots;
+  if (poolInitPromise) return poolInitPromise;
+
+  poolInitPromise = (async () => {
+    try {
+      const [{ Worker: WorkerCtor }, os, { createRequire }, { pathToFileURL }] = await Promise.all([
+        import('node:worker_threads'),
+        import('node:os'),
+        import('node:module'),
+        import('node:url')
+      ]);
+      const localRequire = createRequire(import.meta.url);
+      const argon2Url = pathToFileURL(localRequire.resolve('@node-rs/argon2')).href;
+      const workerCount = process.env.ARGON2_WORKERS
+        ? maxArgon2Workers()
+        : Math.min(4, Math.max(2, os.availableParallelism()));
+      const created: PoolWorkerSlot[] = [];
+      for (let i = 0; i < workerCount; i += 1) {
+        const w = new WorkerCtor(ARGON2_WORKER_SCRIPT, {
+          eval: true,
+          workerData: { argon2Url }
+        });
+        const slot: PoolWorkerSlot = { worker: w, busy: false, currentTask: null };
+        w.on('message', (msg: { id: number; ok: boolean; result?: string | boolean; error?: string }) => {
+          const task = slot.currentTask;
+          slot.currentTask = null;
+          slot.busy = false;
+          if (task && task.id === msg.id) {
+            if (msg.ok) task.resolve(msg.result as string | boolean);
+            else task.reject(new Error(msg.error ?? 'Argon2 worker operation failed'));
+          }
+          pumpArgon2Queue();
+          if (!slot.busy) slot.worker.unref();
+        });
+        w.on('error', (error) => {
+          const task = slot.currentTask;
+          slot.currentTask = null;
+          slot.busy = false;
+          if (task) task.reject(error);
+          pumpArgon2Queue();
+          if (!slot.busy) slot.worker.unref();
+        });
+        w.unref();
+        created.push(slot);
+      }
+      poolSlots = created;
+      return poolSlots;
+    } catch {
+      return null;
+    }
+  })();
+
+  return poolInitPromise;
+}
+
+async function runArgon2Task(op: 'hash' | 'verify', arg1: string, arg2?: string): Promise<string | boolean> {
+  const slots = await ensureWorkerPool();
+  if (!slots || slots.length === 0) {
+    const native = await passwordHasher();
+    return op === 'hash'
+      ? native.hash(arg1, ARGON2_OPTIONS)
+      : native.verify(arg1, arg2 ?? '');
+  }
+  if (pendingTasks.length >= maxArgon2Queue()) {
+    throw new Argon2OverloadedError();
+  }
+  return new Promise<string | boolean>((resolve, reject) => {
+    pendingTasks.push({
+      id: nextTaskId++,
+      op,
+      arg1,
+      arg2,
+      resolve,
+      reject
+    });
+    pumpArgon2Queue();
+  });
+}
+
+export function getArgon2PoolStats(): { readonly workers: number; readonly busy: number; readonly queued: number } {
+  return {
+    workers: poolSlots.length,
+    busy: poolSlots.filter((s) => s.busy).length,
+    queued: pendingTasks.length
+  };
+}
+
+export async function shutdownArgon2Pool(): Promise<void> {
+  const slots = poolSlots.splice(0);
+  poolInitPromise = null;
+  while (pendingTasks.length > 0) {
+    pendingTasks.shift()!.reject(new Error('Argon2 pool shutting down'));
+  }
+  await Promise.all(slots.map((slot) => slot.worker.terminate().catch(() => undefined)));
+}
+
 /**
  * Verified against at login when the email is unknown, so that a request for a
  * nonexistent account costs the same time as one for a real account. Without
@@ -43,18 +224,19 @@ const ARGON2_OPTIONS = {
  */
 let dummyHashPromise: Promise<string> | null = null;
 function dummyHash(): Promise<string> {
-  dummyHashPromise ??= passwordHasher().then(({ hash }) => hash(randomBytes(32).toString('hex'), ARGON2_OPTIONS));
+  dummyHashPromise ??= runArgon2Task('hash', randomBytes(32).toString('hex')) as Promise<string>;
   return dummyHashPromise;
 }
 
 export async function hashPassword(password: string): Promise<string> {
-  return (await passwordHasher()).hash(password, ARGON2_OPTIONS);
+  return (await runArgon2Task('hash', password)) as string;
 }
 
 export async function verifyPassword(encoded: string, password: string): Promise<boolean> {
   try {
-    return await (await passwordHasher()).verify(encoded, password);
-  } catch {
+    return Boolean(await runArgon2Task('verify', encoded, password));
+  } catch (error) {
+    if (error instanceof Argon2OverloadedError) throw error;
     // A malformed or truncated stored hash must fail closed, not throw a 500
     // that tells the caller their password was at least well-formed.
     return false;
@@ -66,8 +248,11 @@ export async function verifyPassword(encoded: string, password: string): Promise
  * Always returns false.
  */
 export async function verifyPasswordAgainstDummy(password: string): Promise<boolean> {
-  const { verify } = await passwordHasher();
-  await verify(await dummyHash(), password).catch(() => false);
+  try {
+    await runArgon2Task('verify', await dummyHash(), password);
+  } catch (error) {
+    if (error instanceof Argon2OverloadedError) throw error;
+  }
   return false;
 }
 

@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
-import { requireUser, requireRole, isUserReachable, issueCsrfToken } from './plugin.js';
+import Fastify from 'fastify';
+import cookie from '@fastify/cookie';
+import { requireUser, requireRole, isUserReachable, issueCsrfToken, registerAuth } from './plugin.js';
 
 function replyStub() {
   const sent: { status?: number; body?: unknown } = {};
@@ -115,5 +117,27 @@ describe('issueCsrfToken', () => {
     const tokens = new Set(Array.from({ length: 50 }, () => issueCsrfToken()));
     expect(tokens.size).toBe(50);
     for (const token of tokens) expect(token.length).toBeGreaterThanOrEqual(40);
+  });
+});
+
+describe('registerAuth public health & optional legacy key', () => {
+  it('allows GET /health without auth and rejects x-api-key when legacyKeyHash is unset', async () => {
+    const app = Fastify();
+    await app.register(cookie);
+    await registerAuth(app, {
+      resolveSession: async () => null,
+      legacyKeyHash: undefined,
+      isProduction: false,
+      consumeSseTicket: async () => false
+    });
+    app.get('/health', async () => ({ status: 'ok' }));
+    app.get('/v1/private', async () => ({ ok: true }));
+
+    try {
+      expect((await app.inject('/health')).statusCode).toBe(200);
+      expect((await app.inject({ method: 'GET', url: '/v1/private', headers: { 'x-api-key': 'swat-dev-key' } })).statusCode).toBe(401);
+    } finally {
+      await app.close();
+    }
   });
 });

@@ -4,6 +4,21 @@ import '@fastify/cookie';
 import type { UserScope } from '@swat/db/dist/tenancy.js';
 import type { UserRecord, ResolvedSession } from '@swat/db/dist/users.js';
 
+export function isUserEmailVerified(
+  user: { readonly emailVerifiedAt?: Date | string | null } | null | undefined
+): boolean {
+  if (!user || user.emailVerifiedAt === null || user.emailVerifiedAt === undefined) {
+    return false;
+  }
+  if (user.emailVerifiedAt instanceof Date) {
+    return Number.isFinite(user.emailVerifiedAt.getTime());
+  }
+  if (typeof user.emailVerifiedAt === 'string') {
+    return Number.isFinite(Date.parse(user.emailVerifiedAt));
+  }
+  return false;
+}
+
 /**
  * Layered authentication (D12).
  *
@@ -35,23 +50,28 @@ export const CSRF_HEADER = 'x-csrf-token';
 
 /** Paths that never require authentication. */
 const PUBLIC_PATHS = new Set([
+  '/health',
   '/v1/health',
   '/v1/auth/signup',
   '/v1/auth/login',
+  '/v1/auth/verify-email',
+  '/v1/auth/forgot-password',
+  '/v1/auth/reset-password',
   '/v1/auth/wallet/nonce',
   '/v1/auth/wallet/verify'
 ]);
 
 export interface AuthPluginOptions {
   readonly resolveSession: (token: string) => Promise<ResolvedSession | null>;
+  readonly resolveVerificationTimestamp?: (userId: string) => Promise<Date | null>;
   readonly sessionCache?: {
     resolve(
       token: string,
       dbResolve: (token: string) => Promise<ResolvedSession | null>
     ): Promise<ResolvedSession | null>;
   };
-  /** SHA-256 digest of the legacy shared key. */
-  readonly legacyKeyHash: Buffer;
+  /** SHA-256 digest of the legacy shared key. Optional in dev when API_KEY is unset. */
+  readonly legacyKeyHash?: Buffer;
   readonly isProduction: boolean;
   /**
    * Atomically consumes a one-time SSE ticket, returning true if it was valid.
@@ -145,9 +165,16 @@ export async function registerAuth(app: FastifyInstance, options: AuthPluginOpti
 
     const sessionToken = (request.cookies as Record<string, string | undefined>)[SESSION_COOKIE];
     if (sessionToken) {
+      const dbResolve = async (token: string): Promise<ResolvedSession | null> => {
+        const res = await options.resolveSession(token);
+        if (!res) return null;
+        if (res.user.emailVerifiedAt !== undefined || !options.resolveVerificationTimestamp) return res;
+        const verifiedAt = await options.resolveVerificationTimestamp(res.user.id).catch(() => null);
+        return { ...res, user: { ...res.user, emailVerifiedAt: verifiedAt } };
+      };
       const resolved = await (options.sessionCache
-        ? options.sessionCache.resolve(sessionToken, options.resolveSession)
-        : options.resolveSession(sessionToken));
+        ? options.sessionCache.resolve(sessionToken, dbResolve)
+        : dbResolve(sessionToken));
       if (resolved && resolved.user.status === 'active') {
         // State-changing cookie requests must carry the double-submit token.
         // Applies on public paths too: `POST /v1/auth/wallet/verify` links a
@@ -189,7 +216,7 @@ export async function registerAuth(app: FastifyInstance, options: AuthPluginOpti
 
     const legacyKey = request.headers['x-api-key'];
     const presented = Array.isArray(legacyKey) ? legacyKey[0] ?? '' : legacyKey ?? '';
-    if (presented && constantTimeMatches(presented, options.legacyKeyHash)) {
+    if (presented && options.legacyKeyHash && constantTimeMatches(presented, options.legacyKeyHash)) {
       request.principal = { kind: 'service' };
       return;
     }
@@ -212,6 +239,23 @@ export function requireUser(request: FastifyRequest, reply: FastifyReply): UserS
   const id = request.principal.user.id;
   if (!id?.trim() || id === '*') { reply.code(401).send({ error: 'Unauthorized' }); return null; }
   return { userId: id } as UserScope;
+}
+
+/**
+ * Enforces verified email (`email_verified_at IS NOT NULL`) server-side on live
+ * trading, custody, wallet linking, deposits/withdrawals, billing, and LP mutations.
+ */
+export function requireVerifiedEmail(request: FastifyRequest, reply: FastifyReply): UserScope | null {
+  const scope = requireUser(request, reply);
+  if (!scope) return null;
+  if (request.principal?.kind !== 'user' || !isUserEmailVerified(request.principal.user)) {
+    reply.code(403).send({
+      error: 'Email verification required before performing this action',
+      code: 'email_verification_required'
+    });
+    return null;
+  }
+  return scope;
 }
 
 export function requireRole(

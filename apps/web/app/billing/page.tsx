@@ -32,8 +32,8 @@ interface PlanItem {
 interface PlanCatalog {
   plans: PlanItem[];
   treasuryAddresses: {
-    solana: string;
-    polygon: string;
+    solana: string | null;
+    polygon: string | null;
   };
 }
 
@@ -160,8 +160,8 @@ function BillingView() {
       });
 
       const treasuryAddresses = {
-        solana: catalogRes?.treasuryAddresses?.solana || 'WAKETreasurySolana1111111111111111111111111',
-        polygon: catalogRes?.treasuryAddresses?.polygon || '0xWAKETreasuryPolygon00000000000000000000000',
+        solana: catalogRes?.treasuryAddresses?.solana || null,
+        polygon: catalogRes?.treasuryAddresses?.polygon || null,
       };
 
       setCatalog({
@@ -451,7 +451,7 @@ function BillingView() {
                     </span>
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono text-xs text-primary truncate">
-                        {catalog?.treasuryAddresses[chain] || 'WAKETreasurySolana1111111111111111111111111'}
+                        {catalog?.treasuryAddresses[chain] || 'Treasury address unconfigured — checkout disabled'}
                       </span>
                       <button
                         type="button"
@@ -507,7 +507,7 @@ function BillingView() {
 
                   <button
                     onClick={handleVerifyPayment}
-                    disabled={verifying || !txHash.trim()}
+                    disabled={verifying || !txHash.trim() || !catalog?.treasuryAddresses[chain]}
                     className="w-full py-3 bg-primary text-white font-bold rounded-xl text-sm disabled:opacity-50 hover:opacity-90 transition-opacity flex items-center justify-center gap-2 mt-4"
                   >
                     {verifying ? (

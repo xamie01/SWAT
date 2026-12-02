@@ -13,14 +13,15 @@ async function setup(provider = true) {
   app.decorateRequest('principal', undefined);
   app.addHook('onRequest', async req => {
     const user = req.headers['x-fixture-user'];
-    if (typeof user === 'string') req.principal = { kind: 'user', user: { id: user } as any, sessionId: 'offline-fixture' };
+    if (typeof user === 'string') req.principal = { kind: 'user', user: { id: user, emailVerifiedAt: new Date('2026-01-01T00:00:00Z') } as any, sessionId: 'offline-fixture' };
   });
   await registerLpRoutes(app, { executionMode: { resolveMode: async () => 'paper' }, deployGuard: {} as any, poolView: {} as any, userAddress: '',
     ...(provider ? { exactPaper: f.service, operations: { exactPaper: f.service, executionMode: { resolveMode: async () => 'paper' }, replan: vi.fn(), enqueue: vi.fn() } } : {}),
     livePreview: vi.fn(), queueManualRebalance: vi.fn() });
   await app.ready(); return { f, app };
 }
-const headers = { 'x-fixture-user': 'alice' };
+const headers = { 'x-fixture-user': 'alice', 'idempotency-key': 'idem-key-1' };
+const mutateHeaders = (user = 'alice', key = 'idem-key-1') => ({ 'x-fixture-user': user, 'idempotency-key': key });
 describe('actual registered LP exact route handlers with injected financial domain', () => {
   it('strict rawscale admission invokes actual builder/service and preserves raw JSON', async () => {
     const { app, f } = await setup();
@@ -43,7 +44,7 @@ describe('actual registered LP exact route handlers with injected financial doma
     expect((await app.inject({ method: 'POST', url: '/v1/lp/positions/deploy-exact', payload: request })).statusCode).toBe(401);
     const p = await f.service.acquire({ userId: 'alice' } as any, request as any);
     expect((await app.inject({ method: 'GET', url: `/v1/lp/positions/${p.id}/exact`, headers: { 'x-fixture-user': 'bob' } })).statusCode).toBe(404);
-    expect((await app.inject({ method: 'POST', url: `/v1/lp/positions/${p.id}/close`, headers: { 'x-fixture-user': 'bob' }, payload: { operationKey: 'close' } })).statusCode).toBe(409);
+    expect((await app.inject({ method: 'POST', url: `/v1/lp/positions/${p.id}/close`, headers: mutateHeaders('bob', 'close-bob'), payload: { operationKey: 'close' } })).statusCode).toBe(409);
     expect(f.state.positions[p.id]!.state).toBe('active');
   });
   it('existing close route admits durable pending intent; receipt recovery then status reports completed', async () => {

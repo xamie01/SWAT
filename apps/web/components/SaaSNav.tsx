@@ -7,14 +7,18 @@ import { WakeLogo } from './WakeLogo.js';
 import { StatusPill, type StreamState } from './StatusPill.js';
 import { TierBadge } from './UIPrimitives.js';
 import { ThemeToggle } from './ThemeToggle.js';
+import { VerificationBanner } from './VerificationBanner.js';
 import { api } from '../lib/api.js';
+import { clearSwatUserStorage, syncActiveUserStorage } from '../lib/client-storage.js';
 
 export function SaaSNav() {
   const pathname = usePathname();
   const router = useRouter();
   const [streamState, setStreamState] = useState<StreamState>('connected');
-  const [tier, setTier] = useState<string>('operator');
+  const [tier, setTier] = useState<string>('free');
   const [killSwitchActive, setKillSwitchActive] = useState<boolean>(false);
+  const [emailVerified, setEmailVerified] = useState<boolean>(true);
+  const [accountEmail, setAccountEmail] = useState<string | undefined>(undefined);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Auto-close drawer on route change
@@ -25,9 +29,19 @@ export function SaaSNav() {
   useEffect(() => {
     // Fetch user status
     api
-      .get<{ user: { tier: string }; executionSettings?: { killSwitchActive: boolean } }>('/v1/me/account')
+      .get<{
+        user: { id?: string; email?: string; tier: string; emailVerified?: boolean; emailVerifiedAt?: string | null };
+        executionSettings?: { killSwitchActive: boolean };
+      }>('/v1/me/account')
       .then((data) => {
+        if (data?.user?.id) syncActiveUserStorage(data.user.id);
         if (data?.user?.tier) setTier(data.user.tier);
+        if (data?.user?.email) setAccountEmail(data.user.email);
+        if (typeof data?.user?.emailVerified === 'boolean') {
+          setEmailVerified(data.user.emailVerified);
+        } else if (data?.user?.emailVerifiedAt !== undefined) {
+          setEmailVerified(Boolean(data.user.emailVerifiedAt));
+        }
         if (data?.executionSettings?.killSwitchActive !== undefined) {
           setKillSwitchActive(data.executionSettings.killSwitchActive);
         }
@@ -38,6 +52,7 @@ export function SaaSNav() {
   }, []);
 
   const handleLogout = async () => {
+    clearSwatUserStorage();
     try {
       await api.post('/v1/auth/logout', {});
     } catch {
@@ -107,6 +122,7 @@ export function SaaSNav() {
           <button
             onClick={handleLogout}
             title="Sign out"
+            aria-label="Sign out"
             className="hidden sm:flex text-on-surface-variant hover:text-status-error transition-colors p-2 rounded-lg hover:bg-surface-container"
           >
             <span className="material-symbols-outlined text-lg">logout</span>
@@ -174,6 +190,7 @@ export function SaaSNav() {
           </div>
         </div>
       )}
+      {!emailVerified ? <VerificationBanner email={accountEmail} /> : null}
     </header>
   );
 }

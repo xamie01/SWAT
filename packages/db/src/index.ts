@@ -77,6 +77,7 @@ export type { AuthQueryClient, AuthClientLease, OwnedAuthTransaction, OwnedAuthS
 // Legacy users authentication exports are @deprecated under 087. Production
 // consumers must inject the checked direct-auth leaf above; no ACL restoration.
 export * from './users.js';
+export * from './auth-identity.js';
 export * from './auth-wallets.js';
 export * from './audit-log.js';
 export * from './seed-admin.js';
@@ -96,6 +97,7 @@ export * from './lp-guardrails.js';
 export * from './lp-positions.js';
 export * from './lp-tracked-wallets.js';
 export * from './lp-copy-trading.js';
+export * from './lp-idempotency.js';
 
 /**
  * Quote-leg valuation (S4-M35).

@@ -1,5 +1,5 @@
 import { isChain } from './address.js';
-import type { Chain, LpChain } from './types.js';
+import type { Chain, LpChain, LpProtocol } from './types.js';
 
 export const REDIS_CHANNELS = {
   walletSwap: 'swat:wallet:swap',
@@ -111,6 +111,18 @@ export const LP_CHAINS: readonly LpChain[] = [
 
 export function isLpChain(chain: unknown): chain is LpChain {
   return typeof chain === 'string' && (LP_CHAINS as readonly string[]).includes(chain);
+}
+
+export const LP_PROTOCOLS: readonly LpProtocol[] = [
+  'meteora-dlmm',
+  'raydium-clmm',
+  'uniswap-v3',
+  'uniswap-v4',
+  'pancakeswap-v3'
+] as const;
+
+export function isLpProtocol(protocol: unknown): protocol is LpProtocol {
+  return typeof protocol === 'string' && (LP_PROTOCOLS as readonly string[]).includes(protocol);
 }
 
 /**

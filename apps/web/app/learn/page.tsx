@@ -344,7 +344,7 @@ export default function LearnPage() {
       <SaaSNav />
 
       {/* Top Docs Sub-Header (Polymarket Docs Style) */}
-      <div className="bg-surface-container-low border-b border-border-subtle sticky top-0 z-30 px-4 sm:px-8 py-3">
+      <div className="bg-surface-container-low border-b border-border-subtle sticky top-16 z-30 px-4 sm:px-8 py-3">
         <div className="max-w-[1600px] mx-auto flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <button

@@ -57,7 +57,8 @@ function app() {
   const server = Fastify({ logger: false });
   server.addHook('onRequest', async (request) => {
     (request as any).principal = { kind: 'user', sessionId: 'synthetic-session', user: {
-      id: USER, email: 'fixture@example.invalid', role: 'user', tier: 'free', status: 'active'
+      id: USER, email: 'fixture@example.invalid', role: 'user', tier: 'free', status: 'active',
+      emailVerifiedAt: new Date('2026-01-01T00:00:00Z')
     } };
   });
   apps.push(server);

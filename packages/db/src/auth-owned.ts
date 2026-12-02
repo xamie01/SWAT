@@ -254,16 +254,24 @@ export function createOwnedAuthStore(transaction: OwnedAuthTransaction): OwnedAu
         throw error;
       }
     },
-    login: (email, password, c) => tx(async client => {
-      const r = await principal(client, 'SELECT public.swat_auth_password($1::text) AS principal', [email]);
+    login: async (email, password, c) => {
+      // Phase 1: short read-only lookup transaction (~1ms) so the auth DB lease
+      // and row lock are released BEFORE CPU-bound Argon2id verification (~110ms).
+      const r = await tx(async client =>
+        principal(client, 'SELECT public.swat_auth_password($1::text) AS principal', [email])
+      );
       const valid = r && typeof r.password_hash === 'string'
-        ? await verifyPassword(r.password_hash, password) : await verifyPasswordAgainstDummy(password);
-      if (!valid || !r) {
-        await client.query('SELECT public.swat_auth_login_failure($1::text,$2::inet,$3::text)', [email, ...context(c)]);
-        return { kind: 'invalid' };
-      }
-      return issue(client, user(r), c);
-    }),
+        ? await verifyPassword(r.password_hash, password)
+        : await verifyPasswordAgainstDummy(password);
+      // Phase 2: short admission or audit transaction (~1ms).
+      return tx(async client => {
+        if (!valid || !r) {
+          await client.query('SELECT public.swat_auth_login_failure($1::text,$2::inet,$3::text)', [email, ...context(c)]);
+          return { kind: 'invalid' };
+        }
+        return issue(client, user(r), c);
+      });
+    },
     resolveSession: token => tx(client => resolved(client, token)),
     revokeSession: (token, c) => tx(async client => {
       await client.query('SELECT public.swat_auth_revoke($1::bytea,$2::inet)', [hashToken(token), c?.ip ?? null]);

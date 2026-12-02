@@ -105,8 +105,11 @@ export default function SettingsPage() {
     settings.concurrentPositionCap > 0
       ? settings.userBalanceUsd / settings.concurrentPositionCap
       : 0;
-  const isBelowMinimum = positionSizeAtCap < settings.venueMinOrderSizeUsd;
-  const maxSafeCap = Math.max(1, Math.floor(settings.userBalanceUsd / settings.venueMinOrderSizeUsd));
+  const hasValidVenueMin = Number.isFinite(settings.venueMinOrderSizeUsd) && settings.venueMinOrderSizeUsd > 0;
+  const isBelowMinimum = hasValidVenueMin && positionSizeAtCap < settings.venueMinOrderSizeUsd;
+  const maxSafeCap = hasValidVenueMin
+    ? Math.max(1, Math.floor(settings.userBalanceUsd / settings.venueMinOrderSizeUsd))
+    : settings.concurrentPositionCap;
 
   return (
     <div className="bg-background text-on-background min-h-screen antialiased font-sans">

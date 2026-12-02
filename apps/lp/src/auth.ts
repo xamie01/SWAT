@@ -2,6 +2,21 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import '@fastify/cookie';
 import { forUser, type UserScope, type UserRecord } from '@swat/db';
+
+function isUserEmailVerified(
+  user: { readonly emailVerifiedAt?: Date | string | null } | null | undefined
+): boolean {
+  if (!user || user.emailVerifiedAt === null || user.emailVerifiedAt === undefined) {
+    return false;
+  }
+  if (user.emailVerifiedAt instanceof Date) {
+    return Number.isFinite(user.emailVerifiedAt.getTime());
+  }
+  if (typeof user.emailVerifiedAt === 'string') {
+    return Number.isFinite(Date.parse(user.emailVerifiedAt));
+  }
+  return false;
+}
 import { createCheckedAuthTransaction, createOwnedAuthStore, type AuthClientLease } from '@swat/db/dist/auth-owned.js';
 import type { ResolvedSession } from '@swat/db/dist/users.js';
 
@@ -57,6 +72,7 @@ export function legacyKeyHash(apiKey: string): Buffer {
 export interface LpAuthOptions {
   /** Explicit primary direct-auth resolver. Never infer an app pool or cached barrel resolver. */
   readonly resolveSession: (token: string) => Promise<ResolvedSession | null>;
+  readonly resolveVerificationTimestamp?: (userId: string) => Promise<Date | null>;
   /** SHA-256 digest of the legacy shared key (API_KEY). Optional if unconfigured in development. */
   readonly legacyKeyHash?: Buffer;
 }
@@ -84,7 +100,11 @@ export async function registerLpAuth(app: FastifyInstance, options: LpAuthOption
     const cookies = (request as unknown as { cookies?: Record<string, string | undefined> }).cookies ?? {};
     const sessionToken = cookies[SESSION_COOKIE];
     if (sessionToken) {
-      const resolved = await options.resolveSession(sessionToken);
+      let resolved = await options.resolveSession(sessionToken);
+      if (resolved && resolved.user.emailVerifiedAt === undefined && options.resolveVerificationTimestamp) {
+        const verifiedAt = await options.resolveVerificationTimestamp(resolved.user.id).catch(() => null);
+        resolved = { ...resolved, user: { ...resolved.user, emailVerifiedAt: verifiedAt } };
+      }
       if (resolved && resolved.user.status === 'active') {
         if (request.method !== 'GET' && request.method !== 'HEAD' && !csrfValid(request)) {
           return reply.code(403).send({ error: 'Invalid CSRF token', code: 'csrf_invalid' });
@@ -116,4 +136,17 @@ export function requireUser(request: FastifyRequest, reply: FastifyReply): UserS
     return null;
   }
   return forUser(request.principal.user.id);
+}
+
+export function requireVerifiedEmail(request: FastifyRequest, reply: FastifyReply): UserScope | null {
+  const scope = requireUser(request, reply);
+  if (!scope) return null;
+  if (request.principal?.kind !== 'user' || !isUserEmailVerified(request.principal.user)) {
+    reply.code(403).send({
+      error: 'Email verification required before performing this action',
+      code: 'email_verification_required'
+    });
+    return null;
+  }
+  return scope;
 }

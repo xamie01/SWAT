@@ -27,6 +27,11 @@ export default function LpCopyPanel({ title = 'LP copy records' }: { title?: str
     setMasters(m); setSubscriptions(s); setExecutions(e);
   }
   useEffect(() => { void refresh(); }, []);
+  function nextIdempotencyKey(): string {
+    return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  }
   async function action(work: () => Promise<unknown>, message: string) {
     if (busy) return; setBusy(true); setNotice(null);
     try { await work(); setNotice(message); await refresh(); }
@@ -51,7 +56,7 @@ export default function LpCopyPanel({ title = 'LP copy records' }: { title?: str
     <form className="border rounded p-4 space-y-2" onSubmit={event => { event.preventDefault(); void action(() => {
       if (!fields.masterWalletAddress.startsWith(`${fields.chain}:`)) throw new Error('Master must retain its exact matching chain prefix');
       return lpApi.post('/v1/lp/copy/subscribe', { masterWalletAddress: fields.masterWalletAddress, chain: fields.chain, venue: fields.venue,
-        allocatedBudgetUsd: legacyPaperAmount(fields.budget), maxCapitalPerPositionUsd: legacyPaperAmount(fields.capital) });
+        allocatedBudgetUsd: legacyPaperAmount(fields.budget), maxCapitalPerPositionUsd: legacyPaperAmount(fields.capital) }, { idempotencyKey: nextIdempotencyKey() });
     }, 'Subscription recorded only. No copied acquisition or live execution is confirmed.'); }}>
       <h2>Record subscription</h2><p className="text-xs">Legacy paper subscription contract: safe whole USD budgets only. This does not create an exact fractional budget or prove copy risk approval.</p>
       {Object.keys(fields).map(key => <label key={key} className="flex gap-2">{key}<input value={fields[key as keyof typeof fields]} disabled={busy}
@@ -63,8 +68,9 @@ export default function LpCopyPanel({ title = 'LP copy records' }: { title?: str
         : !Array.isArray(subscriptions.data) ? <p>Malformed observation; unavailable.</p> : subscriptions.data.length === 0 ? <p>No recorded subscriptions.</p>
         : subscriptions.data.map(sub => <div key={sub.id} className="border-b py-2 text-xs">{sub.masterWalletAddress} · {sub.status} · {usd(sub.allocatedBudgetUsd)} recorded budget
           <button disabled={busy || sub.status === 'closed'} className="p-2 underline" onClick={() => void action(() => lpApi.patch(`/v1/lp/copy/subscriptions/${encodeURIComponent(sub.id)}`,
-            { status: sub.status === 'active' ? 'paused' : 'active' }), 'Local subscription state updated only. Execution is not confirmed.')}>Toggle active/paused</button>
-          <button disabled={busy || sub.status === 'closed'} className="p-2 underline" onClick={() => void action(() => lpApi.delete(`/v1/lp/copy/subscriptions/${encodeURIComponent(sub.id)}`),
+            { status: sub.status === 'active' ? 'paused' : 'active' }, { idempotencyKey: nextIdempotencyKey() }), 'Local subscription state updated only. Execution is not confirmed.')}>Toggle active/paused</button>
+          <button disabled={busy || sub.status === 'closed'} className="p-2 underline" onClick={() => void action(() => lpApi.delete(`/v1/lp/copy/subscriptions/${encodeURIComponent(sub.id)}`,
+            { idempotencyKey: nextIdempotencyKey() }),
             'Subscription closed locally only. Acquired positions were not financially closed.')}>Close subscription record</button></div>)}
     </section>
     <section className="border rounded p-4"><h2>Copy operation observations</h2>

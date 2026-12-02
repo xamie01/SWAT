@@ -77,15 +77,62 @@ function startStubServers() {
     if (url.pathname === '/v1/auth/login' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const role = body.email === 'admin@wake.test' ? 'admin' : 'user';
-      const token = role === 'admin' ? 'e2e-admin-session' : 'e2e-user-session';
+      const unverified = body.email === 'unverified@wake.test';
+      const userId = unverified ? 'unverified-1' : `${role}-1`;
+      const token = role === 'admin' ? 'e2e-admin-session' : unverified ? 'e2e-unverified-session' : 'e2e-user-session';
       return sendJson(
         res,
         200,
-        { user: { id: `${role}-1`, email: body.email || 'user@wake.test', role, tier: 'operator' } },
+        {
+          user: {
+            id: userId,
+            email: body.email || 'user@wake.test',
+            role,
+            tier: 'operator',
+            emailVerified: !unverified,
+            emailVerifiedAt: unverified ? null : '2026-01-01T00:00:00.000Z',
+          },
+        },
         {
           'set-cookie': [
             `swat_session=${token}; Path=/; HttpOnly; SameSite=Lax`,
             'swat_csrf=e2e-csrf-token; Path=/; SameSite=Lax',
+          ],
+        }
+      );
+    }
+
+    if (url.pathname === '/v1/auth/signup' && req.method === 'POST') {
+      return sendJson(res, 202, {
+        accepted: true,
+        message: 'If this email address is eligible, check your inbox for verification or sign-in instructions.',
+      });
+    }
+
+    if (url.pathname === '/v1/auth/verify-email' && req.method === 'POST') {
+      return sendJson(res, 200, { verified: true, message: 'Email verified.' });
+    }
+
+    if (url.pathname === '/v1/auth/forgot-password' && req.method === 'POST') {
+      return sendJson(res, 202, {
+        accepted: true,
+        message: 'If that verified email exists in our system, password reset instructions have been sent.',
+      });
+    }
+
+    if (url.pathname === '/v1/auth/reset-password' && req.method === 'POST') {
+      return sendJson(res, 200, { ok: true, message: 'Password updated. Please sign in.' });
+    }
+
+    if (url.pathname === '/v1/auth/logout' && req.method === 'POST') {
+      return sendJson(
+        res,
+        200,
+        { ok: true },
+        {
+          'set-cookie': [
+            'swat_session=; Path=/; HttpOnly; Max-Age=0; SameSite=Lax',
+            'swat_csrf=; Path=/; Max-Age=0; SameSite=Lax',
           ],
         }
       );
@@ -96,13 +143,16 @@ function startStubServers() {
         return sendJson(res, 401, { error: 'Unauthorized' });
       }
       const role = session === 'e2e-admin-session' ? 'admin' : 'user';
+      const unverified = session === 'e2e-unverified-session';
       return sendJson(res, 200, {
         user: {
-          id: `${role}-1`,
-          email: `${role}@wake.test`,
+          id: unverified ? 'unverified-1' : `${role}-1`,
+          email: unverified ? 'unverified@wake.test' : `${role}@wake.test`,
           role,
           tier: 'operator',
           status: 'active',
+          emailVerified: !unverified,
+          emailVerifiedAt: unverified ? null : '2026-01-01T00:00:00.000Z',
         },
       });
     }
@@ -112,13 +162,16 @@ function startStubServers() {
     }
 
     if (url.pathname === '/v1/me/account') {
+      const unverified = session === 'e2e-unverified-session';
       return sendJson(res, 200, {
         user: {
-          id: 'user-1',
-          email: 'user@wake.test',
+          id: unverified ? 'unverified-1' : 'user-1',
+          email: unverified ? 'unverified@wake.test' : 'user@wake.test',
           tier: 'operator',
           createdAt: '2026-01-01T00:00:00.000Z',
           tierExpiresAt: null,
+          emailVerified: !unverified,
+          emailVerifiedAt: unverified ? null : '2026-01-01T00:00:00.000Z',
         },
         balances: [
           {
@@ -201,7 +254,7 @@ function startStubServers() {
           },
         ],
         treasuryAddresses: {
-          solana: 'WAKETreasurySolana1111111111111111111111111',
+          solana: 'So11111111111111111111111111111111111111112',
           polygon: '0x000000000000000000000000000000000000dEaD',
         },
       });
@@ -366,7 +419,16 @@ async function main() {
       const page = await ctx.newPage();
       const { pageErrors, server5xx } = attachErrorCollectors(page, 'public');
 
-      for (const route of ['/', '/login', '/signup', '/learn']) {
+      for (const route of [
+        '/',
+        '/login',
+        '/signup',
+        '/learn',
+        '/terms',
+        '/forgot-password',
+        '/reset-password?token=e2e-reset',
+        '/verify-email?token=e2e-verify',
+      ]) {
         const res = await page.goto(`${WEB_BASE}${route}`, { waitUntil: 'domcontentloaded' });
         assert.ok(res, `No response for ${route}`);
         assert.equal(res.status(), 200, `Expected 200 for ${route}, got ${res.status()}`);
@@ -374,16 +436,63 @@ async function main() {
         const headers = res.headers();
         assert.equal(headers['x-frame-options'], 'DENY', `${route} missing X-Frame-Options: DENY`);
         assert.equal(headers['x-content-type-options'], 'nosniff', `${route} missing nosniff`);
-        assert.ok(headers['content-security-policy'], `${route} missing CSP header`);
+        assert.ok(headers['content-security-policy']?.includes("default-src 'self'"), `${route} missing hardened CSP header`);
+        assert.ok(headers['permissions-policy'], `${route} missing Permissions-Policy header`);
 
         await page.waitForSelector('body');
         const bodyText = await page.locator('body').innerText();
         assert.ok(bodyText.trim().length > 20, `${route} rendered empty body`);
       }
 
+      // Verify /signup anti-enumeration 202 UX
+      await page.goto(`${WEB_BASE}/signup`, { waitUntil: 'domcontentloaded' });
+      await page.locator('input[type="email"]').fill('newuser@wake.test');
+      const pwInputs = page.locator('input[type="password"]');
+      await pwInputs.nth(0).fill('correct-horse-battery-staple-123');
+      await pwInputs.nth(1).fill('correct-horse-battery-staple-123');
+      await page.locator('input[type="checkbox"]').check();
+      await page.locator('button[type="submit"]').click();
+      await page.getByText(/If this email address is eligible/i).waitFor({ timeout: 10000 });
+
       assert.deepEqual(pageErrors, [], `Public page errors: ${pageErrors.join('; ')}`);
       assert.deepEqual(server5xx, [], `Public 5xx errors: ${server5xx.join('; ')}`);
-      results.push('Public routes (/, /login, /signup, /learn) + security headers: PASS');
+      results.push('Public routes + security headers + 202 signup UX: PASS');
+      await ctx.close();
+    }
+
+    // 1b. Unverified user sandbox banner + scoped localStorage wipe on logout
+    {
+      const ctx = await browser.newContext();
+      const page = await ctx.newPage();
+      const { pageErrors, server5xx } = attachErrorCollectors(page, 'unverified');
+
+      await page.goto(`${WEB_BASE}/login`, { waitUntil: 'domcontentloaded' });
+      await page.locator('input[type="email"]').fill('unverified@wake.test');
+      await page.locator('input[type="password"]').fill('correct-horse-battery-staple');
+      await Promise.all([
+        page.waitForURL((url) => url.pathname === '/dashboard', { timeout: 15000 }),
+        page.locator('button[type="submit"]').click(),
+      ]);
+
+      await page.locator('[data-testid="email-verification-banner"]').waitFor({ timeout: 10000 });
+      await page.waitForTimeout(300);
+
+      const hasScopedKey = await page.evaluate(() =>
+        Object.keys(window.localStorage).some((k) => k === 'swat:dashboard:snapshot:v1:unverified-1')
+      );
+      assert.equal(hasScopedKey, true, 'Expected userId-scoped dashboard snapshot key in localStorage');
+
+      await page.getByRole('button', { name: /Sign out|Log out|Logout/i }).first().click();
+      await page.waitForURL((url) => url.pathname === '/login', { timeout: 15000 });
+
+      const remainingSwatKeys = await page.evaluate(() =>
+        Object.keys(window.localStorage).filter((k) => k.startsWith('swat:dashboard:') || k.startsWith('swat-request-v1:') || k.startsWith('swat-lp-request-v1:'))
+      );
+      assert.deepEqual(remainingSwatKeys, [], `Expected localStorage wipe on logout, leftover: ${remainingSwatKeys.join(', ')}`);
+
+      assert.deepEqual(pageErrors, [], `Unverified flow page errors: ${pageErrors.join('; ')}`);
+      assert.deepEqual(server5xx, [], `Unverified flow 5xx errors: ${server5xx.join('; ')}`);
+      results.push('Unverified verification banner + scoped cache + logout storage wipe: PASS');
       await ctx.close();
     }
 

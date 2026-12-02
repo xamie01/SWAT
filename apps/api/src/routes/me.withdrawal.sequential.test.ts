@@ -38,7 +38,8 @@ it('refuses withdrawal issue and confirm without email, OTP mutation, DB access 
   const server = Fastify({ logger: false }); servers.push(server);
   server.addHook('onRequest', async request => {
     if (request.headers['x-fixture-auth']) (request as any).principal = { kind: 'user', user: {
-      id: USER, email: 'fixture@example.invalid', role: 'user', status: 'active', tier: 'free'
+      id: USER, email: 'fixture@example.invalid', role: 'user', status: 'active', tier: 'free',
+      emailVerifiedAt: new Date('2026-01-01T00:00:00Z')
     } };
   });
   const otpStore = new Map<string, StoredWithdrawalOtp>([[USER, { code: '123456',

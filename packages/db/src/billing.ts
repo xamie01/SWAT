@@ -12,7 +12,7 @@ import {
 } from '@swat/shared';
 import { query } from './client.js';
 import { recordAuditEventStrict } from './audit-log.js';
-import type { UserScope } from './tenancy.js';
+import { scopedQuery, withTenantTransaction, type UserScope } from './tenancy.js';
 import { withTransaction } from './transaction.js';
 import { invalidateUserSessionCache } from './users.js';
 
@@ -92,7 +92,7 @@ export async function createPaymentIntent(
   const referenceMemo = generateBillingMemo(scope.userId);
   const expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000); // 48h validity
 
-  const rows = await query<{
+  const rows = await scopedQuery<{
     id: string;
     user_id: string;
     reference_memo: string;
@@ -103,6 +103,7 @@ export async function createPaymentIntent(
     expires_at: Date;
     created_at: Date;
   }>(
+    scope,
     `INSERT INTO user_payment_intents
        (user_id, reference_memo, plan_id, tier, expected_amount_usdc, expires_at)
      VALUES ($1, $2, $3, $4, $5, $6)
@@ -156,7 +157,7 @@ export async function recordCryptoPaymentAndGrantTier(input: {
   const payerAddress = input.chain === 'polygon' ? input.payerAddress?.trim().toLowerCase() : input.payerAddress?.trim();
   if (!payerAddress) throw new PaymentClaimRejectedError();
 
-  const result = await withTransaction(async (client: PoolClient) => {
+  const result = await withTenantTransaction(input.scope, async (client: PoolClient) => {
     // 1. Fetch current user tier state FOR UPDATE to lock the row against concurrent race conditions
     const userRes = await client.query<{ tier: UserTier; tier_expires_at: Date | null }>(
       'SELECT tier, tier_expires_at FROM users WHERE id = $1 FOR UPDATE',
@@ -306,7 +307,8 @@ export async function recordCryptoPaymentAndGrantTier(input: {
  * Returns a user's current billing and subscription state.
  */
 export async function getUserBillingStatus(scope: UserScope, now = new Date()): Promise<UserBillingStatus> {
-  const rows = await query<{ tier: UserTier; tier_expires_at: Date | null }>(
+  const rows = await scopedQuery<{ tier: UserTier; tier_expires_at: Date | null }>(
+    scope,
     'SELECT tier, tier_expires_at FROM users WHERE id = $1',
     [scope.userId]
   );
@@ -372,7 +374,7 @@ export async function getUserBillingStatus(scope: UserScope, now = new Date()): 
  * Lists past payments for a user.
  */
 export async function listUserCryptoPayments(scope: UserScope): Promise<CryptoPaymentRecord[]> {
-  const rows = await query<{
+  const rows = await scopedQuery<{
     id: string;
     user_id: string;
     chain: BillingChain;
@@ -387,6 +389,7 @@ export async function listUserCryptoPayments(scope: UserScope): Promise<CryptoPa
     status: 'confirmed' | 'underpaid' | 'refund_requested';
     confirmed_at: Date;
   }>(
+    scope,
     `SELECT * FROM crypto_payments
       WHERE user_id = $1
       ORDER BY confirmed_at DESC`,

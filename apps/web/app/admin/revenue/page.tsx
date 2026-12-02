@@ -18,6 +18,10 @@ interface SubscriberUser {
 
 export default function AdminRevenuePage() {
   const [users, setUsers] = useState<SubscriberUser[]>([]);
+  const [treasuryAddresses, setTreasuryAddresses] = useState<{ solana: string | null; polygon: string | null }>({
+    solana: null,
+    polygon: null,
+  });
   const [loading, setLoading] = useState(true);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -28,9 +32,18 @@ export default function AdminRevenuePage() {
   const fetchUsers = async () => {
     setLoading(true);
     try {
-      const res = await api.get<{ users: SubscriberUser[] }>('/v1/admin/portfolio/users?page=1&limit=100');
-      if (res?.users) {
-        setUsers(res.users);
+      const [usersRes, catalogRes] = await Promise.allSettled([
+        api.get<{ users: SubscriberUser[] }>('/v1/admin/portfolio/users?page=1&limit=100'),
+        api.get<{ treasuryAddresses?: { solana?: string | null; polygon?: string | null } }>('/v1/billing/plans'),
+      ]);
+      if (usersRes.status === 'fulfilled' && usersRes.value?.users) {
+        setUsers(usersRes.value.users);
+      }
+      if (catalogRes.status === 'fulfilled' && catalogRes.value?.treasuryAddresses) {
+        setTreasuryAddresses({
+          solana: catalogRes.value.treasuryAddresses.solana ?? null,
+          polygon: catalogRes.value.treasuryAddresses.polygon ?? null,
+        });
       }
     } catch (err) {
       console.error('Failed to load user subscriptions for revenue ledger:', err);
@@ -50,7 +63,7 @@ export default function AdminRevenuePage() {
   const freeCount = users.filter((u) => u.tier === 'free').length;
   const operatorCount = users.filter((u) => u.tier === 'operator').length;
   const ultraCount = users.filter((u) => u.tier === 'ultra').length;
-  const lifetimeCount = users.filter((u) => u.tier === 'lifetime').length;
+  const lifetimeCount = users.filter((u) => u.tier === 'unlimited' || u.tier === 'ultra' || u.tier === 'lifetime').length;
 
   const totalPaidSubscribers = operatorCount + ultraCount + lifetimeCount;
   const mrrUsd = operatorCount * 35 + ultraCount * 150;
@@ -248,14 +261,15 @@ export default function AdminRevenuePage() {
                 <span className="text-[10px] text-on-surface-variant uppercase font-semibold">Address</span>
                 <button
                   type="button"
-                  onClick={() => handleCopy('WAKETreasurySolana1111111111111111111111111', 'sol-treasury')}
-                  className="text-[10px] text-primary underline font-bold"
+                  disabled={!treasuryAddresses.solana}
+                  onClick={() => treasuryAddresses.solana && handleCopy(treasuryAddresses.solana, 'sol-treasury')}
+                  className="text-[10px] text-primary underline font-bold disabled:opacity-40"
                 >
-                  {copiedKey === 'sol-treasury' ? <span className="text-status-success">✓ Copied!</span> : 'Copy'}
+                  {copiedKey === 'sol-treasury' ? <span className="text-status-success">✓ Copied!</span> : treasuryAddresses.solana ? 'Copy' : 'Unconfigured'}
                 </button>
               </div>
               <div className="font-bold text-primary truncate select-all">
-                WAKETreasurySolana1111111111111111111111111
+                {treasuryAddresses.solana || 'TREASURY_SOLANA_ADDRESS not configured'}
               </div>
             </div>
           </div>
@@ -278,14 +292,15 @@ export default function AdminRevenuePage() {
                 <span className="text-[10px] text-on-surface-variant uppercase font-semibold">Address</span>
                 <button
                   type="button"
-                  onClick={() => handleCopy('0xWAKETreasuryPolygon00000000000000000000000', 'poly-treasury')}
-                  className="text-[10px] text-primary underline font-bold"
+                  disabled={!treasuryAddresses.polygon}
+                  onClick={() => treasuryAddresses.polygon && handleCopy(treasuryAddresses.polygon, 'poly-treasury')}
+                  className="text-[10px] text-primary underline font-bold disabled:opacity-40"
                 >
-                  {copiedKey === 'poly-treasury' ? <span className="text-status-success">✓ Copied!</span> : 'Copy'}
+                  {copiedKey === 'poly-treasury' ? <span className="text-status-success">✓ Copied!</span> : treasuryAddresses.polygon ? 'Copy' : 'Unconfigured'}
                 </button>
               </div>
               <div className="font-bold text-primary truncate select-all">
-                0xWAKETreasuryPolygon00000000000000000000000
+                {treasuryAddresses.polygon || 'TREASURY_POLYGON_ADDRESS not configured'}
               </div>
             </div>
           </div>

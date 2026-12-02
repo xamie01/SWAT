@@ -2,13 +2,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Fastify from 'fastify';
 import { USDC_MINTS } from '../../../../packages/shared/src/billing.js';
 
-const fixture = vi.hoisted(() => ({
-  query: vi.fn(),
-  wallets: vi.fn(),
-  recover: vi.fn(),
-  seal: vi.fn(),
-  receipt: vi.fn(), block: vi.fn()
-}));
+const fixture = vi.hoisted(() => {
+  process.env.TREASURY_SOLANA_ADDRESS ??= 'So11111111111111111111111111111111111111112';
+  process.env.TREASURY_POLYGON_ADDRESS ??= '0x1111111111111111111111111111111111111111';
+  return {
+    query: vi.fn(),
+    wallets: vi.fn(),
+    recover: vi.fn(),
+    seal: vi.fn(),
+    receipt: vi.fn(), block: vi.fn()
+  };
+});
 
 vi.mock('@swat/db', () => ({
   query: fixture.query,
@@ -58,7 +62,8 @@ function app() {
   const server = Fastify({ logger: false });
   server.addHook('onRequest', async (request) => {
     (request as any).principal = { kind: 'user', sessionId: 'synthetic-session', user: {
-      id: USER, email: 'fixture@example.invalid', role: 'user', tier: 'free', status: 'active'
+      id: USER, email: 'fixture@example.invalid', role: 'user', tier: 'free', status: 'active',
+      emailVerifiedAt: new Date('2026-01-01T00:00:00Z')
     } };
   });
   apps.push(server);

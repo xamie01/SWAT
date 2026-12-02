@@ -16,7 +16,7 @@ const servers: ReturnType<typeof Fastify>[] = [];
 async function serverFor(principal: 'user' | 'service' | 'anonymous' = 'user') {
   const server = Fastify({ logger: false }); servers.push(server);
   server.addHook('onRequest', async request => {
-    if (principal === 'user') request.principal = { kind: 'user', sessionId: null, user: { id: USER, email: 'fixture@example.invalid', role: 'user', tier: 'free', status: 'active' } as never };
+    if (principal === 'user') request.principal = { kind: 'user', sessionId: null, user: { id: USER, email: 'fixture@example.invalid', role: 'user', tier: 'free', status: 'active', emailVerifiedAt: new Date('2026-01-01T00:00:00Z') } as never };
     if (principal === 'service') request.principal = { kind: 'service' };
   });
   await registerMeRoutes(server, { backfillQueue: { add: mocks.add } as never, tokenDiscoveryQueue: { add: mocks.add } as never });

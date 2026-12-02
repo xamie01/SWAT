@@ -1119,13 +1119,8 @@ export default function LandingPage() {
                     </Link>
                   </li>
                   <li>
-                    <Link href="/logs" className="text-xs text-on-surface-variant hover:text-primary transition-colors">
-                      Security & Audits
-                    </Link>
-                  </li>
-                  <li>
-                    <Link href="/performance" className="text-xs text-on-surface-variant hover:text-primary transition-colors">
-                      Latency Benchmarks
+                    <Link href="/terms" className="text-xs text-on-surface-variant hover:text-primary transition-colors">
+                      Terms &amp; Risk Disclosure
                     </Link>
                   </li>
                   <li>
@@ -1147,17 +1142,17 @@ export default function LandingPage() {
                     </Link>
                   </li>
                   <li>
-                    <Link href="/clusters" className="text-xs text-on-surface-variant hover:text-primary transition-colors">
-                      Cluster Intelligence
+                    <Link href="/dashboard" className="text-xs text-on-surface-variant hover:text-primary transition-colors">
+                      Operator Console
                     </Link>
                   </li>
                   <li>
                     <Link href="/billing" className="text-xs text-on-surface-variant hover:text-primary transition-colors">
-                      Access Governance
+                      Access &amp; Billing
                     </Link>
                   </li>
                   <li>
-                    <a href="https://x.com" target="_blank" rel="noreferrer" className="text-xs text-on-surface-variant hover:text-primary transition-colors">
+                    <a href="https://x.com" target="_blank" rel="noopener noreferrer" className="text-xs text-on-surface-variant hover:text-primary transition-colors">
                       X / Community
                     </a>
                   </li>

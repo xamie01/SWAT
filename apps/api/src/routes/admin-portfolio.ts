@@ -52,8 +52,15 @@ export function registerAdminPortfolioRoutes(app: FastifyInstance): void {
    * Fleet-wide KPIs: AUM, Net Realized PnL, 24h PnL, Win Rate %, Gas Burn, Active Copiers.
    */
   app.get('/v1/admin/portfolio/overview', async (request: FastifyRequest, reply: FastifyReply) => {
-    if (!requireRole(request, reply, 'admin')) return;
-    const overview = await getAdminPortfolioOverview();
+    const admin = requireRole(request, reply, 'admin');
+    if (!admin) return;
+    const ua = request.headers['user-agent'];
+    const overview = await getAdminPortfolioOverview(undefined, {
+      adminUserId: admin.id,
+      ip: request.ip,
+      userAgent: Array.isArray(ua) ? ua[0] : ua ?? null,
+      reason: 'admin_portfolio_overview',
+    });
     return overview;
   });
 
@@ -62,12 +69,19 @@ export function registerAdminPortfolioRoutes(app: FastifyInstance): void {
    * Multi-tenant user directory matrix: balances, open positions, copied masters, custody.
    */
   app.get('/v1/admin/portfolio/users', async (request: FastifyRequest, reply: FastifyReply) => {
-    if (!requireRole(request, reply, 'admin')) return;
+    const admin = requireRole(request, reply, 'admin');
+    if (!admin) return;
     const parsed = listUsersQuerySchema.safeParse(request.query);
     if (!parsed.success) {
       return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? 'Invalid query parameters' });
     }
-    const result = await getAdminPortfolioUsers(undefined, parsed.data);
+    const ua = request.headers['user-agent'];
+    const result = await getAdminPortfolioUsers(undefined, parsed.data, {
+      adminUserId: admin.id,
+      ip: request.ip,
+      userAgent: Array.isArray(ua) ? ua[0] : ua ?? null,
+      reason: 'admin_portfolio_users',
+    });
     return {
       users: result.users,
       total: result.total,
@@ -83,9 +97,16 @@ export function registerAdminPortfolioRoutes(app: FastifyInstance): void {
   app.get(
     '/v1/admin/portfolio/users/:userId',
     async (request: FastifyRequest<{ Params: { userId: string } }>, reply: FastifyReply) => {
-      if (!requireRole(request, reply, 'admin')) return;
+      const admin = requireRole(request, reply, 'admin');
+      if (!admin) return;
       const { userId } = request.params;
-      const detail = await getAdminPortfolioUserDetail(undefined, userId);
+      const ua = request.headers['user-agent'];
+      const detail = await getAdminPortfolioUserDetail(undefined, userId, {
+        adminUserId: admin.id,
+        ip: request.ip,
+        userAgent: Array.isArray(ua) ? ua[0] : ua ?? null,
+        reason: 'admin_portfolio_user_detail',
+      });
       if (!detail) {
         return reply.code(404).send({ error: 'User not found' });
       }
@@ -98,8 +119,15 @@ export function registerAdminPortfolioRoutes(app: FastifyInstance): void {
    * Master alpha and follower profitability board.
    */
   app.get('/v1/admin/portfolio/masters', async (request: FastifyRequest, reply: FastifyReply) => {
-    if (!requireRole(request, reply, 'admin')) return;
-    const masters = await getAdminPortfolioMasters();
+    const admin = requireRole(request, reply, 'admin');
+    if (!admin) return;
+    const ua = request.headers['user-agent'];
+    const masters = await getAdminPortfolioMasters(undefined, {
+      adminUserId: admin.id,
+      ip: request.ip,
+      userAgent: Array.isArray(ua) ? ua[0] : ua ?? null,
+      reason: 'admin_portfolio_masters',
+    });
     return { masters };
   });
 
@@ -108,8 +136,15 @@ export function registerAdminPortfolioRoutes(app: FastifyInstance): void {
    * Fleet token concentration heatmap across all open user positions.
    */
   app.get('/v1/admin/portfolio/tokens', async (request: FastifyRequest, reply: FastifyReply) => {
-    if (!requireRole(request, reply, 'admin')) return;
-    const tokens = await getAdminPortfolioTokens();
+    const admin = requireRole(request, reply, 'admin');
+    if (!admin) return;
+    const ua = request.headers['user-agent'];
+    const tokens = await getAdminPortfolioTokens(undefined, {
+      adminUserId: admin.id,
+      ip: request.ip,
+      userAgent: Array.isArray(ua) ? ua[0] : ua ?? null,
+      reason: 'admin_portfolio_tokens',
+    });
     return { tokens };
   });
 
@@ -118,14 +153,21 @@ export function registerAdminPortfolioRoutes(app: FastifyInstance): void {
    * Platform data export streaming CSV or JSON for compliance and reporting.
    */
   app.get('/v1/admin/portfolio/export', async (request: FastifyRequest, reply: FastifyReply) => {
-    if (!requireRole(request, reply, 'admin')) return;
+    const admin = requireRole(request, reply, 'admin');
+    if (!admin) return;
     const parsed = exportQuerySchema.safeParse(request.query);
     if (!parsed.success) {
       return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? 'Invalid export query' });
     }
     const { type, format } = parsed.data;
+    const ua = request.headers['user-agent'];
     reply.header('Cache-Control', 'no-store');
-    const data = await getAdminPortfolioExportData(undefined, type);
+    const data = await getAdminPortfolioExportData(undefined, type, {
+      adminUserId: admin.id,
+      ip: request.ip,
+      userAgent: Array.isArray(ua) ? ua[0] : ua ?? null,
+      reason: `admin_portfolio_export_${type}_${format}`,
+    });
 
     if (format === 'json') {
       reply.header('Content-Type', 'application/json');

@@ -20,6 +20,7 @@ export * from './polymarket-clob-auth.js';
 export * from './polymarket-clob-credentials.js';
 export * from './slippage.js';
 export * from './email.js';
+export * from './identity-normalization.js';
 
 /**
  * Argument-scoped execution permission policy (S4-P10).

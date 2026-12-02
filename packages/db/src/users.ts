@@ -23,6 +23,7 @@ export interface UserRecord {
   readonly tierExpiresAt: Date | null;
   readonly status: UserStatus;
   readonly createdAt: Date;
+  readonly emailVerifiedAt?: Date | null;
 }
 
 interface UserRow {

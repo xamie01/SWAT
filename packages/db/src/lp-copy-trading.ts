@@ -1,5 +1,7 @@
-import type { LpChain, LpProtocol } from '@swat/shared';
-import { scopedQuery, type UserScope } from './tenancy.js';
+import { capabilitiesFor, quotaExceeded, type LpChain, type LpProtocol } from '@swat/shared';
+import { scopedQuery, withTenantTransaction, type UserScope } from './tenancy.js';
+import { QuotaExceededError } from './subscriptions.js';
+import { executeClientLpIdempotent } from './lp-idempotency.js';
 
 export type LpCopySubscriptionStatus = 'active' | 'paused' | 'closed';
 export type LpCopyAction = 'mint' | 'increase' | 'decrease' | 'burn' | 'collect';
@@ -107,35 +109,96 @@ export async function createLpCopySubscription(
     venue: LpProtocol;
     allocatedBudgetUsd: number;
     maxCapitalPerPositionUsd: number;
+    idempotencyKey?: string;
   }
 ): Promise<LpCopySubscription> {
   if (![input.allocatedBudgetUsd, input.maxCapitalPerPositionUsd].every(value => Number.isFinite(value) && value > 0)) {
     throw new Error('Budget and max capital per position must be strictly positive');
   }
 
-  const rows = await scopedQuery<SubscriptionRow>(scope,
-    `INSERT INTO lp_copy_subscriptions (
-       user_id, master_wallet_address, chain, venue, allocated_budget_usd, max_capital_per_position_usd, status
-     )
-     VALUES ($1, $2, $3, $4, $5, $6, 'active')
-     ON CONFLICT (user_id, master_wallet_address, chain, venue)
-     DO UPDATE SET
-       allocated_budget_usd = EXCLUDED.allocated_budget_usd,
-       max_capital_per_position_usd = EXCLUDED.max_capital_per_position_usd,
-       status = 'active',
-       updated_at = NOW()
-     RETURNING *`,
-    [
-      scope.userId,
-      input.masterWalletAddress,
-      input.chain,
-      input.venue,
-      input.allocatedBudgetUsd,
-      input.maxCapitalPerPositionUsd
-    ]
-  );
+  return withTenantTransaction(scope, async (client) => {
+    const run = async (): Promise<LpCopySubscription> => {
+      // Per-user transaction lock serializes concurrent subscription creations against tier quotas.
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`lp:copy:${scope.userId}`]);
+      const userRes = await client.query<{ tier: string; tier_expires_at: Date | null }>(
+        `SELECT tier, tier_expires_at FROM users WHERE id = $1 FOR UPDATE`,
+        [scope.userId]
+      );
+      const userRow = userRes.rows[0];
+      if (!userRow) {
+        throw new Error('User not found');
+      }
+      const capabilities = capabilitiesFor(userRow.tier, userRow.tier_expires_at);
 
-  return toSubscription(rows[0]!);
+      const existing = await client.query<{ id: string; status: LpCopySubscriptionStatus }>(
+        `SELECT id, status
+           FROM lp_copy_subscriptions
+          WHERE user_id = $1 AND master_wallet_address = $2 AND chain = $3 AND venue = $4
+          FOR UPDATE`,
+        [scope.userId, input.masterWalletAddress, input.chain, input.venue]
+      );
+      const alreadyCountsTowardQuota = Boolean(existing.rows[0] && existing.rows[0].status !== 'closed');
+
+      if (!alreadyCountsTowardQuota) {
+        const counted = await client.query<{ count: string }>(
+          `SELECT COUNT(*)::text AS count
+             FROM lp_copy_subscriptions
+            WHERE user_id = $1 AND status <> 'closed'`,
+          [scope.userId]
+        );
+        const used = Number(counted.rows[0]?.count ?? '0');
+        if (quotaExceeded(capabilities.trackedWallets, used)) {
+          throw new QuotaExceededError('trackedWallets', capabilities.trackedWallets ?? 0, used);
+        }
+      }
+
+      const result = await client.query<SubscriptionRow>(
+        `INSERT INTO lp_copy_subscriptions (
+           user_id, master_wallet_address, chain, venue, allocated_budget_usd, max_capital_per_position_usd, status
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, 'active')
+         ON CONFLICT (user_id, master_wallet_address, chain, venue)
+         DO UPDATE SET
+           allocated_budget_usd = EXCLUDED.allocated_budget_usd,
+           max_capital_per_position_usd = EXCLUDED.max_capital_per_position_usd,
+           status = 'active',
+           updated_at = NOW()
+         RETURNING *`,
+        [
+          scope.userId,
+          input.masterWalletAddress,
+          input.chain,
+          input.venue,
+          input.allocatedBudgetUsd,
+          input.maxCapitalPerPositionUsd
+        ]
+      );
+
+      return toSubscription(result.rows[0]!);
+    };
+
+    if (!input.idempotencyKey) {
+      return run();
+    }
+
+    const idempotent = await executeClientLpIdempotent(
+      client,
+      scope.userId,
+      {
+        routeKey: 'POST /v1/lp/copy/subscribe',
+        idempotencyKey: input.idempotencyKey,
+        payload: {
+          masterWalletAddress: input.masterWalletAddress,
+          chain: input.chain,
+          venue: input.venue,
+          allocatedBudgetUsd: input.allocatedBudgetUsd,
+          maxCapitalPerPositionUsd: input.maxCapitalPerPositionUsd
+        }
+      },
+      async () => ({ statusCode: 200, body: await run() })
+    );
+    return idempotent.body;
+  });
 }
 
 export async function getLpCopySubscription(

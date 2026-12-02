@@ -87,7 +87,11 @@ describe('Package29 retained admin export acceptance (OWA-08)', () => {
     expect(response.headers['content-type']).toContain('text/csv');
     expect(response.headers['content-disposition']).toBe('attachment; filename="wake-users-export.csv"');
     expect(response.headers['cache-control']).toBe('no-store');
-    expect(db.getAdminPortfolioExportData).toHaveBeenCalledExactlyOnceWith(undefined, 'users');
+    expect(db.getAdminPortfolioExportData).toHaveBeenCalledExactlyOnceWith(
+      undefined,
+      'users',
+      expect.objectContaining({ adminUserId: 'package29-admin', reason: 'admin_portfolio_export_users_csv' })
+    );
   });
 
   it.each(textCells)('preserves CSV syntax and content for %s', async (_name, value, wireCell) => {
@@ -98,7 +102,11 @@ describe('Package29 retained admin export acceptance (OWA-08)', () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.body).toBe(`value\n${wireCell}`);
-    expect(db.getAdminPortfolioExportData).toHaveBeenCalledExactlyOnceWith(undefined, 'positions');
+    expect(db.getAdminPortfolioExportData).toHaveBeenCalledExactlyOnceWith(
+      undefined,
+      'positions',
+      expect.objectContaining({ adminUserId: 'package29-admin', reason: 'admin_portfolio_export_positions_csv' })
+    );
   });
 
   it('neutralizes a formula cell while escaping its quotes and embedded newline', async () => {
@@ -141,6 +149,10 @@ describe('Package29 retained admin export acceptance (OWA-08)', () => {
     expect(response.json()).toEqual(rows);
     expect(response.headers['content-type']).toContain('application/json');
     expect(response.headers['cache-control']).toBe('no-store');
-    expect(db.getAdminPortfolioExportData).toHaveBeenCalledExactlyOnceWith(undefined, 'masters');
+    expect(db.getAdminPortfolioExportData).toHaveBeenCalledExactlyOnceWith(
+      undefined,
+      'masters',
+      expect.objectContaining({ adminUserId: 'package29-admin', reason: 'admin_portfolio_export_masters_json' })
+    );
   });
 });

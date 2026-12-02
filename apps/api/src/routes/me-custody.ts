@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { UserScope } from '@swat/db';
 import type { CustodyEnrollment, CustodyEnrollmentInput } from '@swat/db/dist/custody-enrollment.js';
 import { canonicalCustodyAccount, assertCustodyChainKind, custodyPolicyDigest, CustodyContractError } from '@swat/db/dist/custody-contract.js';
-import { requireUser } from '../auth/plugin.js';
+import { requireVerifiedEmail } from '../auth/plugin.js';
 
 export const enrollmentRequestSchema = z.object({ chain: z.enum(['solana', 'polygon', 'robinhood-chain']),
   grantKind: z.enum(['solana_vault', 'polymarket_signer', 'eip7702', 'session_key_4337']),
@@ -40,7 +40,7 @@ export function enrollmentCapability(ports?: MeCustodyPorts) {
 }
 export async function enrollMeCustody(request: FastifyRequest, reply: FastifyReply, ports?: MeCustodyPorts) {
   reply.header('Cache-Control', 'no-store');
-  const scope = requireUser(request, reply); if (!scope) return;
+  const scope = requireVerifiedEmail(request, reply); if (!scope) return;
   if (!ports) return reply.code(503).send({ code: 'CREDENTIAL_SEALING_UNAVAILABLE', credentialsRecorded: false,
     executionSupported: false, capability: enrollmentCapability(), message: 'Verified local enrollment is unavailable. No credential was acquired or grant created.' });
   const parsed = enrollmentRequestSchema.safeParse(request.body);

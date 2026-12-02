@@ -22,6 +22,17 @@ vi.mock('./client.js', () => ({
   writePool: { connect: mocks.connect }
 }));
 
+vi.mock('./tenancy.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./tenancy.js')>();
+  const { withTransaction } = await import('./transaction.js');
+  return {
+    ...actual,
+    scopedQuery: async (_scope: unknown, text: string, values?: unknown[]) => mocks.query(text, values),
+    withTenantTransaction: async (_scope: unknown, op: (client: any) => Promise<any>, options?: any) =>
+      withTransaction(op, options)
+  };
+});
+
 vi.mock('./audit-log.js', () => ({
   recordAuditEventStrict: vi.fn().mockResolvedValue(undefined)
 }));
@@ -88,9 +99,13 @@ describe('db billing module', () => {
     });
 
     it('rejects duplicate transaction hash with DuplicatePaymentTransactionError', async () => {
+      mocks.clientQuery.mockReset();
       mocks.clientQuery
         .mockResolvedValueOnce({ rows: [] }) // BEGIN
         .mockResolvedValueOnce({ rows: [{ tier: 'free', tier_expires_at: null }] }) // SELECT user FOR UPDATE
+        .mockResolvedValueOnce({ rows: [] }) // advisory lock
+        .mockResolvedValueOnce({ rows: [] }) // duplicate check
+        .mockResolvedValueOnce({ rows: [{ id: 'wallet_1' }] }) // linked payer wallet check
         .mockRejectedValueOnce({ code: '23505' }) // INSERT crypto_payments unique violation
         .mockResolvedValueOnce({ rows: [] }); // ROLLBACK
 
@@ -98,9 +113,10 @@ describe('db billing module', () => {
         recordCryptoPaymentAndGrantTier({
           scope,
           chain: 'solana',
-          txHash: 'tx_duplicate',
+          txHash: '4'.repeat(88),
           amountUsdc: 35,
           planId: 'operator_monthly',
+          payerAddress: 'PayerSol111',
           treasuryAddress: treasurySol
         })
       ).rejects.toThrow(DuplicatePaymentTransactionError);
@@ -108,17 +124,34 @@ describe('db billing module', () => {
 
     it('successfully processes payment, grants tier, and returns record', async () => {
       const fixedNow = new Date('2026-10-30T12:00:00.000Z');
+      const validSolHash = '5'.repeat(88);
 
+      mocks.clientQuery.mockReset();
       mocks.clientQuery
         .mockResolvedValueOnce({ rows: [] }) // BEGIN
         .mockResolvedValueOnce({ rows: [{ tier: 'free', tier_expires_at: null }] }) // SELECT user
+        .mockResolvedValueOnce({ rows: [] }) // advisory lock
+        .mockResolvedValueOnce({ rows: [] }) // duplicate check
+        .mockResolvedValueOnce({ rows: [{ id: 'wallet_1' }] }) // linked payer wallet check
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              id: 'intent_1',
+              user_id: scope.userId,
+              status: 'pending',
+              plan_id: 'operator_monthly',
+              expected_amount_usdc: '35.000000',
+              expires_at: new Date(Date.now() + 3_600_000)
+            }
+          ]
+        }) // SELECT user_payment_intents
         .mockResolvedValueOnce({
           rows: [
             {
               id: 'pay_1',
               user_id: scope.userId,
               chain: 'solana',
-              tx_hash: 'tx_valid_123',
+              tx_hash: validSolHash,
               amount_usdc: '35.000000',
               tier: 'operator',
               plan_id: 'operator_monthly',
@@ -132,13 +165,13 @@ describe('db billing module', () => {
           ]
         }) // INSERT crypto_payments
         .mockResolvedValueOnce({ rows: [] }) // UPDATE users
-        .mockResolvedValueOnce({ rows: [] }) // UPDATE user_payment_intents
-        .mockResolvedValueOnce({ rows: [] }); // COMMIT
+        .mockResolvedValueOnce({ rows: [{ id: 'intent_1' }] }) // UPDATE user_payment_intents
+        .mockResolvedValueOnce({ command: 'COMMIT', rows: [] }); // COMMIT
 
       const res = await recordCryptoPaymentAndGrantTier({
         scope,
         chain: 'solana',
-        txHash: 'tx_valid_123',
+        txHash: validSolHash,
         amountUsdc: 35,
         planId: 'operator_monthly',
         payerAddress: 'PayerSol111',
@@ -150,22 +183,27 @@ describe('db billing module', () => {
       expect(res.updatedTier).toBe('operator');
       expect(res.updatedExpiresAt).toEqual(new Date('2026-11-29T12:00:00.000Z'));
       expect(res.payment.amountUsdc).toBe(35);
-      expect(res.payment.txHash).toBe('tx_valid_123');
+      expect(res.payment.txHash).toBe(validSolHash);
     });
 
     it('grants lifetime pass with null expiration and ultra tier', async () => {
       const fixedNow = new Date('2026-10-30T12:00:00.000Z');
+      const validPolyHash = `0x${'a'.repeat(64)}`;
 
+      mocks.clientQuery.mockReset();
       mocks.clientQuery
         .mockResolvedValueOnce({ rows: [] }) // BEGIN
         .mockResolvedValueOnce({ rows: [{ tier: 'operator', tier_expires_at: new Date('2026-11-15T00:00:00Z') }] })
+        .mockResolvedValueOnce({ rows: [] }) // advisory lock
+        .mockResolvedValueOnce({ rows: [] }) // duplicate check
+        .mockResolvedValueOnce({ rows: [{ id: 'wallet_poly_1' }] }) // linked payer wallet check
         .mockResolvedValueOnce({
           rows: [
             {
               id: 'pay_lifetime',
               user_id: scope.userId,
               chain: 'polygon',
-              tx_hash: '0xabc123',
+              tx_hash: validPolyHash,
               amount_usdc: '1999.000000',
               tier: 'ultra',
               plan_id: 'lifetime',
@@ -179,14 +217,15 @@ describe('db billing module', () => {
           ]
         })
         .mockResolvedValueOnce({ rows: [] })
-        .mockResolvedValueOnce({ rows: [] });
+        .mockResolvedValueOnce({ command: 'COMMIT', rows: [] });
 
       const res = await recordCryptoPaymentAndGrantTier({
         scope,
         chain: 'polygon',
-        txHash: '0xabc123',
+        txHash: validPolyHash,
         amountUsdc: 1999,
         planId: 'lifetime',
+        payerAddress: '0xpayer',
         treasuryAddress: '0xtreasury',
         now: fixedNow
       });
@@ -252,16 +291,18 @@ describe('db billing module', () => {
     it('downgrades users past the 3-day grace period to free', async () => {
       const fixedNow = new Date('2026-10-30T12:00:00.000Z');
 
-      mocks.query
-        .mockResolvedValueOnce([
-          { id: 'user_expired_1', tier: 'operator', tier_expires_at: new Date('2026-10-25T00:00:00Z') }
-        ]) // SELECT expired users
-        .mockResolvedValueOnce([{ id: 'user_expired_1' }]); // UPDATE users returning id
+      mocks.query.mockResolvedValueOnce([
+        { id: 'user_expired_1', tier: 'operator', tier_expires_at: new Date('2026-10-25T00:00:00Z') }
+      ]); // SELECT expired users
+      mocks.clientQuery
+        .mockResolvedValueOnce({ rows: [] }) // BEGIN
+        .mockResolvedValueOnce({ rows: [{ id: 'user_expired_1' }] }) // UPDATE users returning id
+        .mockResolvedValueOnce({ command: 'COMMIT', rows: [] }); // COMMIT
 
       const result = await runTierDowngradeSweep(fixedNow);
       expect(result.downgradedCount).toBe(1);
       expect(result.downgradedUserIds).toEqual(['user_expired_1']);
-      expect(mocks.query).toHaveBeenCalledWith(
+      expect(mocks.clientQuery).toHaveBeenCalledWith(
         expect.stringContaining("UPDATE users SET tier = 'free'"),
         ['user_expired_1', expect.any(Date)]
       );

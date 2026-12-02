@@ -70,10 +70,12 @@ const serviceHeaders = { 'x-api-key': 'service-key' };
 /** Session-cookie credentials: resolveSession + CSRF double-submit, like a browser. */
 const sessionCookie = 'session-token';
 const csrfToken = 'csrf-token';
-function sessionHeaders() {
+let idemSeq = 0;
+function sessionHeaders(idempotencyKey = `test-idem-${++idemSeq}`) {
   return {
     cookie: `swat_session=${sessionCookie}; swat_csrf=${csrfToken}`,
-    'x-csrf-token': csrfToken
+    'x-csrf-token': csrfToken,
+    'idempotency-key': idempotencyKey
   };
 }
 
@@ -81,7 +83,7 @@ beforeEach(() => {
   for (const mock of Object.values(dbMocks)) mock.mockReset();
   dbMocks.forUser.mockImplementation((userId: string) => ({ userId }));
   dbMocks.resolveSession.mockResolvedValue({
-    user: { id: 'user-1', status: 'active', role: 'user' },
+    user: { id: 'user-1', status: 'active', role: 'user', emailVerifiedAt: new Date('2026-01-01T00:00:00Z') },
     sessionId: 'session-1'
   });
 });
@@ -421,9 +423,55 @@ describe('LP routes (Track H)', () => {
       await app.close();
     });
 
-    it('rejects copy subscription with un-prefixed master address or bad chain', async () => {
+    it('rejects copy subscription with missing Idempotency-Key, NaN/Inf, bad venue, un-prefixed address, or quota exhaustion', async () => {
       const app = await buildApp();
       await app.ready();
+
+      const missingIdem = await app.inject({
+        method: 'POST',
+        url: '/v1/lp/copy/subscribe',
+        headers: {
+          cookie: `swat_session=${sessionCookie}; swat_csrf=${csrfToken}`,
+          'x-csrf-token': csrfToken
+        },
+        payload: {
+          masterWalletAddress: 'solana:whale1',
+          chain: 'solana',
+          venue: 'meteora-dlmm',
+          allocatedBudgetUsd: 1000,
+          maxCapitalPerPositionUsd: 500
+        }
+      });
+      expect(missingIdem.statusCode).toBe(400);
+      expect(missingIdem.json().code).toBe('idempotency_key_required');
+
+      const badVenue = await app.inject({
+        method: 'POST',
+        url: '/v1/lp/copy/subscribe',
+        headers: sessionHeaders(),
+        payload: {
+          masterWalletAddress: 'solana:whale1',
+          chain: 'solana',
+          venue: 'unknown-dex',
+          allocatedBudgetUsd: 1000,
+          maxCapitalPerPositionUsd: 500
+        }
+      });
+      expect(badVenue.statusCode).toBe(400);
+
+      const nanBudget = await app.inject({
+        method: 'POST',
+        url: '/v1/lp/copy/subscribe',
+        headers: sessionHeaders(),
+        payload: {
+          masterWalletAddress: 'solana:whale1',
+          chain: 'solana',
+          venue: 'meteora-dlmm',
+          allocatedBudgetUsd: null,
+          maxCapitalPerPositionUsd: 500
+        }
+      });
+      expect(nanBudget.statusCode).toBe(400);
 
       const badPrefix = await app.inject({
         method: 'POST',
@@ -452,6 +500,41 @@ describe('LP routes (Track H)', () => {
         }
       });
       expect(badChain.statusCode).toBe(400);
+
+      dbMocks.createLpCopySubscription.mockRejectedValueOnce(
+        Object.assign(new Error('quota'), { name: 'QuotaExceededError', code: 'QUOTA_EXCEEDED' })
+      );
+      const quotaBlocked = await app.inject({
+        method: 'POST',
+        url: '/v1/lp/copy/subscribe',
+        headers: sessionHeaders(),
+        payload: {
+          masterWalletAddress: 'solana:whale1',
+          chain: 'solana',
+          venue: 'meteora-dlmm',
+          allocatedBudgetUsd: 1000,
+          maxCapitalPerPositionUsd: 500
+        }
+      });
+      expect(quotaBlocked.statusCode).toBe(402);
+
+      dbMocks.createLpCopySubscription.mockRejectedValueOnce(
+        Object.assign(new Error('conflict'), { name: 'LpIdempotencyConflictError', code: 'IDEMPOTENCY_CONFLICT' })
+      );
+      const conflictBlocked = await app.inject({
+        method: 'POST',
+        url: '/v1/lp/copy/subscribe',
+        headers: sessionHeaders(),
+        payload: {
+          masterWalletAddress: 'solana:whale1',
+          chain: 'solana',
+          venue: 'meteora-dlmm',
+          allocatedBudgetUsd: 1000,
+          maxCapitalPerPositionUsd: 500
+        }
+      });
+      expect(conflictBlocked.statusCode).toBe(409);
+
       await app.close();
     });
 

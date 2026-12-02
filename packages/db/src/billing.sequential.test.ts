@@ -1,6 +1,14 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 const db = vi.hoisted(() => ({ query: vi.fn(), connect: vi.fn(), state: {} as any, failAudit: false, failCommit: false, emptyConsume: false, linked: true }));
 vi.mock('./client.js', () => ({ query: db.query, pool: { connect: db.connect } }));
+vi.mock('./tenancy.js', async () => {
+  const { withTransaction } = await import('./transaction.js');
+  return {
+    scopedQuery: async (_scope: unknown, text: string, values?: unknown[]) => db.query(text, values),
+    withTenantTransaction: async (_scope: unknown, op: (client: any) => Promise<any>, options?: any) =>
+      withTransaction(op, options)
+  };
+});
 vi.mock('@swat/shared', async () => await import('../../shared/src/billing.js'));
 import { recordCryptoPaymentAndGrantTier, getUserBillingStatus, listUserCryptoPayments } from './billing.js';
 const scope = { userId: '11111111-1111-4111-8111-111111111111' } as any;

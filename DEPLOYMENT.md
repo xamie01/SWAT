@@ -195,12 +195,23 @@ WEBHOOK_PORT=3002
 MCP_PORT=3005
 
 # ─── Authentication, Domains & CORS ───────────────────────────────────────────
-# In production, set these to your public domains
+# In production, set these to your exact public HTTPS origins (no localhost origins)
 AUTH_DOMAIN=app.wakeprotocol.io
 AUTH_URI=https://app.wakeprotocol.io
-CORS_ORIGIN=https://app.wakeprotocol.io,http://localhost:3000
+APP_URL=https://app.wakeprotocol.io
+CORS_ORIGIN=https://app.wakeprotocol.io
+LP_CORS_ORIGIN=https://app.wakeprotocol.io
 COOKIE_SECURE=true
 NODE_ENV=production
+
+# ─── High-Concurrency Clustering & Isolated Redis Rate Limiting ──────────────
+API_WORKERS=4
+RATE_LIMIT_USE_REDIS=true
+# Isolate rate-limit keys in an allkeys-lru Redis instance (separate from noeviction session/PubSub REDIS_URL)
+RATE_LIMIT_REDIS_URL=redis://127.0.0.1:6380
+# Trust exact normalized loopback IP forwarded by Nginx
+RATE_LIMIT_TRUSTED_PROXY=127.0.0.1
+TURNSTILE_SECRET_KEY=YOUR_CLOUDFLARE_TURNSTILE_SECRET
 
 # ─── Initial Admin Seed ───────────────────────────────────────────────────────
 ADMIN_EMAIL=admin@wakeprotocol.io
@@ -368,45 +379,97 @@ been accepted. Do not use an unversioned pip upgrade or editable server install.
 
 ## 8. Reverse Proxy, SSL & WebSockets (Nginx)
 
-Configure Nginx to route traffic to the Next.js frontend (port `3000`) and the API backend (port `3001`), supporting Server-Sent Events (SSE) and WebSockets.
+Configure Nginx to route traffic to the Next.js frontend (port `3000`), the core API backend (port `3001`), and the LP service (port `3010`), supporting CDN/WAF real-IP normalization, WebSockets (`/v1/me/ws`), and Server-Sent Events (`/v1/logs/stream`).
+
+First raise Nginx worker file-descriptor and connection limits in `/etc/nginx/nginx.conf` (and verify OS `fs.file-max` / `ulimit -n 65536`) so 10,000+ concurrent WebSockets and REST connections never hit the default 768-connection ceiling:
+
+```nginx
+worker_rlimit_nofile 65536;
+events {
+    worker_connections 16384;
+    multi_accept on;
+}
+```
 
 Create `/etc/nginx/sites-available/wakeprotocol.conf`:
 
 ```nginx
-server {
-    listen 80;
-    server_name app.wakeprotocol.io api.wakeprotocol.io 75.119.151.184;
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
 
-    # Redirect HTTP to HTTPS in production once SSL is configured
-    # return 301 https://$host$request_uri;
+server {
+    listen 443 ssl http2;
+    server_name app.wakeprotocol.io api.wakeprotocol.io;
+
+    # Unwrap trusted edge CDN/WAF/ALB client IP before passing a single
+    # normalized client IP via `X-Forwarded-For $remote_addr`.
+    # Example for Cloudflare / VPC ALB (adjust to your trusted upstream CIDRs):
+    # set_real_ip_from 173.245.48.0/20;
+    # set_real_ip_from 10.0.0.0/8;
+    # real_ip_header CF-Connecting-IP;
+    # real_ip_recursive on;
 
     # Frontend Console (Next.js)
     location / {
         proxy_pass http://127.0.0.1:3000;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection 'upgrade';
+        proxy_set_header Connection $connection_upgrade;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_cache_bypass $http_upgrade;
     }
 
-    # Backend REST API
+    # LP Microservice API (:3010) — matched directly before /v1/ to avoid double-hopping through Next.js
+    location /v1/lp/ {
+        proxy_pass http://127.0.0.1:3010;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # Authenticated Realtime WebSocket Stream (:3001)
+    location = /v1/me/ws {
+        proxy_pass http://127.0.0.1:3001;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+
+    # Admin SSE Activity Stream (:3001)
+    location = /v1/logs/stream {
+        proxy_pass http://127.0.0.1:3001;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection '';
+        proxy_buffering off;
+        proxy_cache off;
+        chunked_transfer_encoding off;
+    }
+
+    # Backend Core REST API (:3001)
     location /v1/ {
         proxy_pass http://127.0.0.1:3001;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
-
-        # Support Server-Sent Events (SSE) log streaming
-        proxy_set_header Connection '';
-        proxy_buffering off;
-        proxy_cache off;
-        chunked_transfer_encoding off;
     }
 }
 ```
@@ -463,7 +526,7 @@ curl -X POST http://127.0.0.1:3001/v1/admin/emergency-kill \
 ### 2. Live SSE Activity Log Stream
 Inspect real-time execution events, order fills, and ingestion health directly in terminal:
 ```bash
-curl -N http://127.0.0.1:3001/v1/logs/stream
+curl -N -H "X-Api-Key: $API_KEY" http://127.0.0.1:3001/v1/logs/stream
 ```
 
 ### 3. Database Cold Backup & Restore
@@ -523,7 +586,7 @@ Wake Protocol uses **Woodpecker CI** for lightweight, self-hosted, container-nat
 - **Server**: `woodpecker-server` (~18 MB RAM at idle) provides the Web UI and GitHub webhook listener.
 - **Agent**: `woodpecker-agent` (~7 MB RAM at idle) executes pipeline steps inside isolated Docker containers.
 - **Total Footprint**: Under 25 MB RAM idle.
-- **Access URL**: [http://75.119.151.184:8000](http://75.119.151.184:8000)
+- **Access URL**: `https://ci.wakeprotocol.io` (behind TLS reverse proxy; never expose Woodpecker over plain HTTP in production)
 
 ### Configuration & Service Management
 Configuration lives in `/opt/woodpecker/docker-compose.yml` and `/opt/woodpecker/.env`.

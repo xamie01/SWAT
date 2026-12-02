@@ -1,5 +1,47 @@
 import type { Pool, PoolClient } from 'pg';
 import { query } from './client.js';
+import { withTransaction } from './transaction.js';
+import { recordAuditEventStrictWithClient } from './audit-log-owned.js';
+
+export interface AdminPortfolioAuditContext {
+  readonly adminUserId: string;
+  readonly ip?: string | null;
+  readonly userAgent?: string | null;
+  readonly reason?: string;
+}
+
+async function withAuditedAdminPortfolioRead<T>(
+  poolOrClient: Pool | PoolClient | undefined,
+  audit: AdminPortfolioAuditContext | undefined,
+  details: { event: string; targetType?: string; targetId?: string | null; metadata?: Record<string, unknown> },
+  fn: (client: Pool | PoolClient) => Promise<T>
+): Promise<T> {
+  if (poolOrClient) {
+    return fn(poolOrClient);
+  }
+  if (!audit?.adminUserId?.trim()) {
+    throw new Error('Cross-tenant admin portfolio read requires an authenticated admin audit context');
+  }
+  return withTransaction(async (client) => {
+    await recordAuditEventStrictWithClient(
+      {
+        actorType: 'admin',
+        actorId: audit.adminUserId,
+        event: details.event,
+        targetType: details.targetType ?? 'portfolio',
+        targetId: details.targetId ?? null,
+        ip: audit.ip ?? null,
+        userAgent: audit.userAgent ?? null,
+        metadata: {
+          ...details.metadata,
+          reason: audit.reason ?? 'admin_portfolio_console'
+        }
+      },
+      client
+    );
+    return fn(client);
+  });
+}
 
 export interface AdminPortfolioOverview {
   totalFleetAumUsd: number;
@@ -124,8 +166,14 @@ function runQuery(poolOrClient: Pool | PoolClient | undefined, sql: string, para
 }
 
 export async function getAdminPortfolioOverview(
-  poolOrClient?: Pool | PoolClient
+  explicitClient?: Pool | PoolClient,
+  audit?: AdminPortfolioAuditContext
 ): Promise<AdminPortfolioOverview> {
+  return withAuditedAdminPortfolioRead(
+    explicitClient,
+    audit,
+    { event: 'admin.portfolio_overview_read' },
+    async (poolOrClient) => {
   const q = `
     SELECT
       COALESCE((SELECT SUM(usd) FROM user_balances WHERE usd > 0), 0)::numeric AS cash_float,
@@ -172,23 +220,35 @@ export async function getAdminPortfolioOverview(
     totalCopiersActive: activeCopiers,
     openPositionsCount: openPosCount,
   };
+    }
+  );
 }
 
 export async function getAdminPortfolioUsers(
   poolOrOptions?: Pool | PoolClient | { page?: number; limit?: number; search?: string; tier?: string },
-  maybeOptions?: { page?: number; limit?: number; search?: string; tier?: string }
+  maybeOptions?: { page?: number; limit?: number; search?: string; tier?: string },
+  audit?: AdminPortfolioAuditContext
 ): Promise<{ users: AdminPortfolioUserSummary[]; total: number }> {
-  let poolOrClient: Pool | PoolClient | undefined;
+  let explicitClient: Pool | PoolClient | undefined;
   let options: { page?: number; limit?: number; search?: string; tier?: string } = {};
 
   if (poolOrOptions && typeof (poolOrOptions as any).query === 'function') {
-    poolOrClient = poolOrOptions as Pool | PoolClient;
+    explicitClient = poolOrOptions as Pool | PoolClient;
     options = maybeOptions ?? {};
   } else if (poolOrOptions && typeof poolOrOptions === 'object') {
     options = poolOrOptions as { page?: number; limit?: number; search?: string; tier?: string };
   } else {
     options = maybeOptions ?? {};
   }
+
+  return withAuditedAdminPortfolioRead(
+    explicitClient,
+    audit,
+    {
+      event: 'admin.portfolio_users_read',
+      metadata: { page: options.page ?? 1, limit: options.limit ?? 50, tier: options.tier ?? null },
+    },
+    async (poolOrClient) => {
 
   const page = Math.max(1, options.page ?? 1);
   const limit = Math.min(100, Math.max(1, options.limit ?? 25));
@@ -321,23 +381,32 @@ export async function getAdminPortfolioUsers(
   }));
 
   return { users, total };
+    }
+  );
 }
 
 export async function getAdminPortfolioUserDetail(
   userIdOrPool: string | Pool | PoolClient | undefined,
-  maybeUserId?: string
+  maybeUserId?: string,
+  audit?: AdminPortfolioAuditContext
 ): Promise<AdminPortfolioUserDetail | null> {
-  let poolOrClient: Pool | PoolClient | undefined;
+  let explicitClient: Pool | PoolClient | undefined;
   let userId: string;
 
   if (typeof userIdOrPool === 'string') {
     userId = userIdOrPool;
   } else if (userIdOrPool && typeof (userIdOrPool as any).query === 'function') {
-    poolOrClient = userIdOrPool as Pool | PoolClient;
+    explicitClient = userIdOrPool as Pool | PoolClient;
     userId = maybeUserId || '';
   } else {
     userId = maybeUserId || '';
   }
+
+  return withAuditedAdminPortfolioRead(
+    explicitClient,
+    audit,
+    { event: 'admin.portfolio_user_detail_read', targetType: 'user', targetId: userId || null },
+    async (poolOrClient) => {
   const userRes = await runQuery(
     poolOrClient,
     `SELECT u.id, u.email, u.role, u.tier, u.created_at, u.tier_expires_at,
@@ -467,11 +536,19 @@ export async function getAdminPortfolioUserDetail(
       };
     }),
   };
+    }
+  );
 }
 
 export async function getAdminPortfolioMasters(
-  poolOrClient?: Pool | PoolClient
+  poolOrClient?: Pool | PoolClient,
+  audit?: AdminPortfolioAuditContext
 ): Promise<AdminPortfolioMasterSummary[]> {
+  return withAuditedAdminPortfolioRead(
+    poolOrClient,
+    audit,
+    { event: 'admin.portfolio_masters_read' },
+    async (dbClient) => {
   const q = `
     SELECT
       w.address AS master_wallet_address,
@@ -492,7 +569,7 @@ export async function getAdminPortfolioMasters(
     ORDER BY follower_count DESC, follower_capital_usd DESC
   `;
 
-  const { rows } = await runQuery(poolOrClient, q);
+  const { rows } = await runQuery(dbClient, q);
 
   return rows.map((r: any) => {
     const totalSells = Number(r.total_sell_trades || 0);
@@ -510,11 +587,19 @@ export async function getAdminPortfolioMasters(
       copierWinRatePct: winRate,
     };
   });
+    }
+  );
 }
 
 export async function getAdminPortfolioTokens(
-  poolOrClient?: Pool | PoolClient
+  explicitClient?: Pool | PoolClient,
+  audit?: AdminPortfolioAuditContext
 ): Promise<AdminPortfolioTokenSummary[]> {
+  return withAuditedAdminPortfolioRead(
+    explicitClient,
+    audit,
+    { event: 'admin.portfolio_tokens_read' },
+    async (poolOrClient) => {
   const q = `
     SELECT
       cp.token_mint,
@@ -543,23 +628,31 @@ export async function getAdminPortfolioTokens(
       concentrationPct: Math.min(100, Number(((exp / 100000) * 100).toFixed(2))),
     };
   });
+    }
+  );
 }
 
 export async function getAdminPortfolioExportData(
   typeOrPool: 'users' | 'positions' | 'executions' | 'masters' | Pool | PoolClient | undefined,
-  maybeType?: 'users' | 'positions' | 'executions' | 'masters'
+  maybeType?: 'users' | 'positions' | 'executions' | 'masters',
+  audit?: AdminPortfolioAuditContext
 ): Promise<Array<Record<string, unknown>>> {
-  let poolOrClient: Pool | PoolClient | undefined;
+  let explicitClient: Pool | PoolClient | undefined;
   let type: 'users' | 'positions' | 'executions' | 'masters';
 
   if (typeof typeOrPool === 'string') {
     type = typeOrPool;
   } else if (typeOrPool && typeof (typeOrPool as any).query === 'function') {
-    poolOrClient = typeOrPool as Pool | PoolClient;
+    explicitClient = typeOrPool as Pool | PoolClient;
     type = maybeType!;
   } else {
     type = maybeType!;
   }
+  return withAuditedAdminPortfolioRead(
+    explicitClient,
+    audit,
+    { event: 'admin.portfolio_export', metadata: { type } },
+    async (poolOrClient) => {
   switch (type) {
     case 'users': {
       const res = await getAdminPortfolioUsers(poolOrClient, { page: 1, limit: 1000 });
@@ -617,4 +710,6 @@ export async function getAdminPortfolioExportData(
       }));
     }
   }
+    }
+  );
 }

@@ -1,6 +1,10 @@
 import { Pool, types, type PoolClient, type PoolConfig, type QueryResultRow } from 'pg';
 import {
-  attachPoolErrorHandler, buildDatabaseRuntimeConfig, createPoolCloser, installDatabaseShutdownHandlers
+  attachPoolErrorHandler,
+  buildDatabaseRuntimeConfig,
+  createPoolCloser,
+  getPgBouncerTransactionTimeouts,
+  installDatabaseShutdownHandlers
 } from './client-runtime.js';
 import { assertDatabaseRole } from './database-role.js';
 import { configurePostgresNumericParsers } from './numeric.js';
@@ -42,7 +46,15 @@ function runtimePool(config: PoolConfig) {
           const result = await execute(text);
           transaction = true;
           await assertDatabaseRole({ query: execute }, 'runtime');
-          await execute("SELECT set_config('app.bypass_rls', 'off', true), set_config('app.current_user_id', $1, true)", ['']);
+          const pgBouncerTimeouts = getPgBouncerTransactionTimeouts(databaseUrl);
+          if (pgBouncerTimeouts) {
+            await execute(
+              "SELECT set_config('app.bypass_rls', 'off', true), set_config('app.current_user_id', $1, true), set_config('statement_timeout', $2, true), set_config('idle_in_transaction_session_timeout', $3, true)",
+              ['', String(pgBouncerTimeouts.queryTimeoutMs), String(pgBouncerTimeouts.idleTransactionTimeoutMs)]
+            );
+          } else {
+            await execute("SELECT set_config('app.bypass_rls', 'off', true), set_config('app.current_user_id', $1, true)", ['']);
+          }
           return result;
         } catch (error) { broken = true; throw error; }
       }

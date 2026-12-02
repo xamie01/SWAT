@@ -21,7 +21,15 @@ export type RouteClass = 'public' | 'admin' | 'app';
 export type Role = 'admin' | 'user';
 
 /** Reachable without a session. */
-const PUBLIC_PREFIXES = ['/login', '/signup', '/forgot-password', '/learn'] as const;
+const PUBLIC_PREFIXES = [
+  '/login',
+  '/signup',
+  '/forgot-password',
+  '/reset-password',
+  '/verify-email',
+  '/learn',
+  '/terms'
+] as const;
 
 /**
  * The operator console: today's nine pages.

@@ -15,7 +15,8 @@ describe('unsupported trading withdrawal routes', () => {
       const app = Fastify({ logger: false });
       app.addHook('onRequest', async request => {
         if (request.headers['x-fixture-auth']) (request as any).principal = { kind: 'user', user: {
-          id: '11111111-1111-4111-8111-111111111111', role: 'user', status: 'active', tier: 'free'
+          id: '11111111-1111-4111-8111-111111111111', role: 'user', status: 'active', tier: 'free',
+          emailVerifiedAt: new Date('2026-01-01T00:00:00Z')
         } };
       });
       const otpStore = new Map<string, StoredWithdrawalOtp>();

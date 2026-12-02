@@ -7,7 +7,10 @@ describe('classifyRoute', () => {
     expect(classifyRoute('/login')).toBe('public');
     expect(classifyRoute('/signup')).toBe('public');
     expect(classifyRoute('/forgot-password')).toBe('public');
+    expect(classifyRoute('/reset-password')).toBe('public');
+    expect(classifyRoute('/verify-email')).toBe('public');
     expect(classifyRoute('/learn')).toBe('public');
+    expect(classifyRoute('/terms')).toBe('public');
   });
 
   it("classifies today's operator pages as admin", () => {

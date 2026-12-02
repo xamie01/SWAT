@@ -29,7 +29,7 @@ async function setup() {
   const app = Fastify({ logger: false }); apps.push(app);
   app.addHook('onRequest', async request => {
     const id = request.headers['x-fixture-user'];
-    if (typeof id === 'string') request.principal = { kind: 'user', sessionId: null, user: { id } as never };
+    if (typeof id === 'string') request.principal = { kind: 'user', sessionId: null, user: { id, emailVerifiedAt: new Date('2026-01-01T00:00:00Z') } as never };
     if (request.headers['x-fixture-service']) request.principal = { kind: 'service' };
   });
   await registerMeFinancialRoutes(app, { withdrawal: service });

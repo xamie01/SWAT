@@ -6,6 +6,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { WakeLogo } from './WakeLogo.js';
 import { ThemeToggle } from './ThemeToggle.js';
 import { api } from '../lib/api.js';
+import { clearSwatUserStorage } from '../lib/client-storage.js';
 
 export function AdminNav() {
   const pathname = usePathname();
@@ -36,6 +37,7 @@ export function AdminNav() {
   };
 
   const handleLogout = async () => {
+    clearSwatUserStorage();
     try {
       await api.post('/v1/auth/logout', {});
     } catch {

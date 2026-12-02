@@ -16,7 +16,13 @@ import {
   getAttributionLatencyReport,
   getLatestExpectancyReport,
   getLiveShadowCostReport,
-  loadTrackingDifferenceSummary
+  loadTrackingDifferenceSummary,
+  findUserByCanonicalEmail,
+  getEmailVerificationTimestamp,
+  issueEmailVerificationToken,
+  issuePasswordResetToken,
+  resetPasswordWithToken,
+  verifyEmailWithToken
 } from '@swat/db';
 import {
   buildIngestionHealthSnapshots,
@@ -25,9 +31,11 @@ import {
   createWalletBackfillJob,
   initLogger,
   isValidAddressForChain,
+  loadEmailConfigFromEnv,
   prefixChainValue,
   QUEUES,
   REDIS_CHANNELS,
+  sendEmail,
   tradeQueueForChain,
   walletAddressSchema,
   walletInputSchema
@@ -145,23 +153,28 @@ await app.register(cors, {
     return cb(null, true);
   },
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'X-Api-Key', 'x-csrf-token'],
+  allowedHeaders: ['Content-Type', 'X-Api-Key', 'x-csrf-token', 'Idempotency-Key'],
   credentials: true
 });
 
 // ─── Auth ─────────────────────────────────────────────────────────────────────
 
-// Fail fast in production rather than silently falling back to a publicly-known
-// dev key (which is also baked into the web client bundle).
+// Fail fast in production, and disable service-key auth completely when unset in
+// non-production (matching apps/lp) rather than falling back to a baked dev key.
 if (!process.env.API_KEY && process.env.NODE_ENV === 'production') {
   throw new Error('[api] API_KEY must be set in production');
 }
-const API_KEY = process.env.API_KEY || 'swat-dev-key';
-const API_KEY_HASH = createHash('sha256').update(API_KEY).digest();
+const API_KEY = process.env.API_KEY;
+if (!API_KEY) {
+  console.warn('[api] API_KEY unset — service-key auth disabled; only session-cookie auth is available');
+}
+const API_KEY_HASH = API_KEY ? createHash('sha256').update(API_KEY).digest() : undefined;
 
 /** Constant-time API key check (hash both sides so lengths always match). */
 function isValidApiKey(provided: string | string[] | undefined): boolean {
+  if (!API_KEY_HASH) return false;
   const value = Array.isArray(provided) ? provided[0] ?? '' : provided ?? '';
+  if (!value) return false;
   const providedHash = createHash('sha256').update(value).digest();
   return timingSafeEqual(providedHash, API_KEY_HASH);
 }
@@ -179,6 +192,7 @@ await registerPackage28Limiters(app, limiterConfig);
 // treat an authenticated link request as an anonymous wallet-only login.
 await registerAuth(app, {
   resolveSession: authStore.resolveSession,
+  resolveVerificationTimestamp: getEmailVerificationTimestamp,
   sessionCache,
   legacyKeyHash: API_KEY_HASH,
   isProduction: process.env.NODE_ENV === 'production',
@@ -189,12 +203,24 @@ await registerAuth(app, {
 
 await registerAdminOnlyGlobals(app);
 
+const emailConfig = loadEmailConfigFromEnv(process.env);
+
 // Keep the existing auth route scope; the parent limiter hooks cover it.
 await app.register(async (scope) => {
   await registerAuthRoutes(scope, {
     store: authStore,
     redis,
     sessionCache,
+    identity: {
+      findByCanonical: findUserByCanonicalEmail,
+      getVerificationTimestamp: getEmailVerificationTimestamp,
+      issueVerification: issueEmailVerificationToken,
+      verifyEmail: verifyEmailWithToken,
+      issuePasswordReset: issuePasswordResetToken,
+      resetPassword: resetPasswordWithToken
+    },
+    sendEmail: (msg) => sendEmail(msg, emailConfig),
+    appUrl: process.env.APP_URL || (process.env.AUTH_URI ?? 'http://localhost:3000'),
     isProduction: process.env.NODE_ENV === 'production',
     domain: process.env.AUTH_DOMAIN ?? 'localhost:3000',
     uri: process.env.AUTH_URI ?? 'http://localhost:3000',
@@ -971,11 +997,13 @@ sharedLogsSubscriber.on('message', (channel, message) => {
 });
 
 app.get('/v1/logs/stream', async (req, reply) => {
+  if (req.principal?.kind !== 'service') {
+    const scope = requireRole(req, reply, 'admin');
+    if (!scope) return;
+  }
+
   const reqOrigin = req.headers.origin;
-  const configuredOrigins = corsOrigin ? corsOrigin.split(',').map((o) => o.trim()) : [];
-  const allowedOrigin = (reqOrigin && configuredOrigins.includes(reqOrigin))
-    ? reqOrigin
-    : (configuredOrigins[0] || (reqOrigin ?? ''));
+  const allowedOrigin = (reqOrigin && configuredOrigins.includes(reqOrigin)) ? reqOrigin : '';
 
   const sseHeaders: Record<string, string> = {
     'Content-Type': 'text/event-stream',

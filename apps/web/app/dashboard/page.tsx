@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { SaaSNav } from '../../components/SaaSNav.js';
 import { ChainBadge, TierBadge, LoadingSkeleton, ErrorBanner, EmptyCard } from '../../components/UIPrimitives.js';
 import { api } from '../../lib/api.js';
+import { clearSwatUserStorage, dashboardSnapshotKey, LEGACY_DASHBOARD_SNAPSHOT_KEY, syncActiveUserStorage } from '../../lib/client-storage.js';
 import {
   createRealtimeController,
   createStaleWhileReconnectingCache,
@@ -78,15 +79,24 @@ export default function DashboardPage() {
   const [realtimeStatus, setRealtimeStatus] = useState<RealtimeStatus>('connecting');
   const [showingCachedSnapshot, setShowingCachedSnapshot] = useState(false);
 
-  const snapshotCacheRef = useRef<ReturnType<
-    typeof createStaleWhileReconnectingCache<{ account: AccountData; suggestedMasters: MasterSuggestion[] }>
-  > | null>(null);
-  if (!snapshotCacheRef.current) {
-    snapshotCacheRef.current = createStaleWhileReconnectingCache({
-      key: 'swat:dashboard:snapshot:v1',
-      storage: typeof window !== 'undefined' ? window.localStorage : null,
-      maxAgeMs: 10 * 60_000
-    });
+  const activeUserIdRef = useRef<string | null>(null);
+  const snapshotCacheRef = useRef<{
+    userId: string;
+    cache: ReturnType<typeof createStaleWhileReconnectingCache<{ userId: string; account: AccountData; suggestedMasters: MasterSuggestion[] }>>;
+  } | null>(null);
+
+  function getSnapshotCacheForUser(userId: string) {
+    if (!snapshotCacheRef.current || snapshotCacheRef.current.userId !== userId) {
+      snapshotCacheRef.current = {
+        userId,
+        cache: createStaleWhileReconnectingCache({
+          key: dashboardSnapshotKey(userId),
+          storage: typeof window !== 'undefined' ? window.localStorage : null,
+          maxAgeMs: 10 * 60_000
+        })
+      };
+    }
+    return snapshotCacheRef.current.cache;
   }
 
   // Custom Master Tracking & Review Modal State
@@ -146,15 +156,13 @@ export default function DashboardPage() {
   }, [showTrackModal, modalStep, customAddress, customChain]);
 
   useEffect(() => {
-    const cached = snapshotCacheRef.current?.read();
-    if (cached) {
-      setData(cached.data.account);
-      setSuggestedMasters(cached.data.suggestedMasters);
-      setShowingCachedSnapshot(true);
-      setLoading(false);
+    try {
+      window.localStorage.removeItem(LEGACY_DASHBOARD_SNAPSHOT_KEY);
+    } catch {
+      // Ignore storage access errors
     }
 
-    void fetchDashboard(Boolean(cached));
+    void fetchDashboard(false);
 
     let lastPulseRefreshAt = 0;
     const controller = createRealtimeController({
@@ -201,8 +209,9 @@ export default function DashboardPage() {
       ]);
 
       if (!acc) {
-        const cached = snapshotCacheRef.current?.read();
-        if (cached) {
+        const currentUserId = activeUserIdRef.current;
+        const cached = currentUserId ? getSnapshotCacheForUser(currentUserId).read() : null;
+        if (cached && cached.data.userId === currentUserId) {
           setData(cached.data.account);
           setSuggestedMasters(cached.data.suggestedMasters);
           setShowingCachedSnapshot(true);
@@ -210,26 +219,30 @@ export default function DashboardPage() {
         }
       }
 
+      if (acc?.user?.id) {
+        if (activeUserIdRef.current && activeUserIdRef.current !== acc.user.id) {
+          clearSwatUserStorage();
+        }
+        activeUserIdRef.current = acc.user.id;
+        syncActiveUserStorage(acc.user.id);
+      }
+
       const nextMasters = mastersRes?.masters ?? [];
       if (mastersRes?.masters) {
         setSuggestedMasters(mastersRes.masters);
       }
 
+      if (!acc?.user) {
+        setError('Unable to load live account data. Check your session or network and retry.');
+        return;
+      }
+
       const nextAccount: AccountData = {
-        user: acc?.user || {
-          id: 'user-id',
-          email: 'user@example.com',
-          tier: 'operator',
-          createdAt: new Date().toISOString(),
-          tierExpiresAt: null,
-        },
-        balances: acc?.balances || [
-          { chain: 'solana', asset: 'USDC', balanceUsd: 1250.0, balanceNative: 1250, updatedAt: new Date().toISOString() },
-          { chain: 'robinhood-chain', asset: 'USDC', balanceUsd: 500.0, balanceNative: 500, updatedAt: new Date().toISOString() },
-        ],
-        subscriptions: acc?.subscriptions || [],
-        positions: pos?.positions || [],
-        executionSettings: acc?.executionSettings || {
+        user: acc.user,
+        balances: acc.balances ?? [],
+        subscriptions: acc.subscriptions ?? [],
+        positions: pos?.positions ?? [],
+        executionSettings: acc.executionSettings ?? {
           killSwitchActive: false,
           maxSlippageBps: 100,
           maxPositionPct: 10,
@@ -237,15 +250,17 @@ export default function DashboardPage() {
       };
       setData(nextAccount);
       setShowingCachedSnapshot(false);
-      if (acc) {
-        snapshotCacheRef.current?.write({
+      if (acc?.user?.id) {
+        getSnapshotCacheForUser(acc.user.id).write({
+          userId: acc.user.id,
           account: nextAccount,
           suggestedMasters: nextMasters
         });
       }
     } catch (err: any) {
-      const cached = snapshotCacheRef.current?.read();
-      if (cached) {
+      const currentUserId = activeUserIdRef.current;
+      const cached = currentUserId ? getSnapshotCacheForUser(currentUserId).read() : null;
+      if (cached && cached.data.userId === currentUserId) {
         setData(cached.data.account);
         setSuggestedMasters(cached.data.suggestedMasters);
         setShowingCachedSnapshot(true);

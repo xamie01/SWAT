@@ -101,17 +101,25 @@ export function createLpDomainTransport(client: Pick<typeof lpApi, 'get' | 'post
       exactKeys(input, ['operationKey', 'chain', 'poolAddress', 'depositAsset', 'deposit', 'strategy', 'autoRebalance']);
       exactKeys(input.deposit, ['raw', 'scale']); exactKeys(input.strategy, ['distribution', 'rangeLower', 'rangeUpper', 'rungCount']);
       lpExactAmount(input.deposit);
-      return client.post<LpAcquisitionResponse>('/v1/lp/positions/deploy-exact', input);
+      return client.post<LpAcquisitionResponse>('/v1/lp/positions/deploy-exact', input, {
+        idempotencyKey: input.operationKey
+      });
     },
     position: (id: string) => client.get<LpPositionResponse>(`/v1/lp/positions/${encodeURIComponent(id)}/exact`),
     requestOperation: (id: string, action: 'rebalance' | 'close', input: { operationKey: string }) => {
       exactKeys(input, ['operationKey']);
-      return client.post<LpOperationResponse>(`/v1/lp/positions/${encodeURIComponent(id)}/${action}`, { operationKey: input.operationKey });
+      return client.post<LpOperationResponse>(
+        `/v1/lp/positions/${encodeURIComponent(id)}/${action}`,
+        { operationKey: input.operationKey },
+        { idempotencyKey: `${action}-${input.operationKey}` }
+      );
     },
     operation: (id: string) => client.get<LpOperationResponse>(`/v1/lp/operations/${encodeURIComponent(id)}`),
     copyMint: (input: LpCopyMintRequest) => {
       exactKeys(input, ['subscriptionId', 'eventId', 'assetScale']);
-      return client.post<LpAcquisitionResponse>('/v1/lp/copy/mint-exact', input);
+      return client.post<LpAcquisitionResponse>('/v1/lp/copy/mint-exact', input, {
+        idempotencyKey: `copy-mint-${input.eventId}`
+      });
     }
   };
 }

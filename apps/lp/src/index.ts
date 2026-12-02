@@ -17,9 +17,12 @@ import {
   upsertLpPool,
   listPositionsForMonitor,
   transitionLpPosition,
-  crossTenantScope
+  crossTenantScope,
+  withLpIdempotency,
+  getEmailVerificationTimestamp
 } from '@swat/db';
 import { registerLpAuth, legacyKeyHash, loadExternalLpAuthResolver } from './auth.js';
+import { loadLpLimiterConfig, lpTrustProxy, registerLpLimiters } from './limiter.js';
 import { createDeployGuard } from './guardrails/deploy-guard.js';
 import { runRiskPass } from './risk/risk-pass.js';
 import { registerLpRoutes } from './routes.js';
@@ -287,42 +290,47 @@ async function runWalletIndexGuarded(): Promise<void> {
 
 // --- HTTP API ----------------------------------------------------------------
 
+const lpLimiterConfig = loadLpLimiterConfig(process.env);
+
 async function buildApp(): Promise<FastifyInstance> {
-  const app = Fastify({ logger: false });
+  const app = Fastify({ logger: false, trustProxy: lpTrustProxy(lpLimiterConfig) });
   app.addHook('onRequest', async (_request, reply) => { reply.header('Cache-Control', 'no-store'); });
   // CORS is opt-in per origin: reflecting `origin: true` with credentials
   // would let any site read cookie-authenticated responses. The operator
   // console (e.g. the Next.js app on its own port) names itself in
-  // LP_CORS_ORIGIN; with nothing configured, no cross-origin browser client
-  // is allowed (service-key callers are unaffected — they are not browsers).
+  // LP_CORS_ORIGIN; localhost defaults apply only in development.
   const rawCors = process.env.LP_CORS_ORIGIN ?? process.env.CORS_ORIGIN;
   const corsOrigins = rawCors
     ? rawCors.split(',').map((origin) => origin.trim()).filter(Boolean)
-    : [
-        process.env.AUTH_URI ?? 'http://localhost:3000',
-        'http://localhost:3000',
-        'http://127.0.0.1:3000'
-      ];
+    : (process.env.NODE_ENV === 'development'
+        ? [process.env.AUTH_URI ?? 'http://localhost:3000', 'http://localhost:3000', 'http://127.0.0.1:3000']
+        : (process.env.AUTH_URI ? [process.env.AUTH_URI] : []));
   await (app.register as any)(cors, {
     origin: (origin: string | undefined, cb: (err: Error | null, allow: boolean) => void) => {
       if (!origin) return cb(null, true);
       const isAllowed = corsOrigins.includes(origin) ||
-        origin === 'http://localhost:3000' ||
-        origin === 'http://127.0.0.1:3000';
+        (process.env.NODE_ENV === 'development' &&
+          (origin === 'http://localhost:3000' || origin === 'http://127.0.0.1:3000'));
       if (isAllowed) {
         return cb(null, true);
       }
       return cb(new Error('Not allowed by CORS'), false);
     },
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'X-Api-Key', 'x-csrf-token'],
+    allowedHeaders: ['Content-Type', 'X-Api-Key', 'x-csrf-token', 'Idempotency-Key'],
     credentials: true
   });
   await (app.register as any)(cookie);
-  await registerLpAuth(app, { resolveSession: resolveLpSession, legacyKeyHash: apiKey ? legacyKeyHash(apiKey) : undefined });
+  await registerLpLimiters(app, lpLimiterConfig);
+  await registerLpAuth(app, {
+    resolveSession: resolveLpSession,
+    resolveVerificationTimestamp: getEmailVerificationTimestamp,
+    legacyKeyHash: apiKey ? legacyKeyHash(apiKey) : undefined
+  });
   await registerLpRoutes(app, {
     ...builderDeps,
     operations: operationDeps,
+    idempotent: withLpIdempotency,
     livePreview: async (input) => {
       const context = await liveContextSource.fetchLiveContext(input.chain, input.poolAddress);
       if (!context) {
@@ -356,13 +364,22 @@ async function buildApp(): Promise<FastifyInstance> {
     }
   });
 
-  app.setErrorHandler((error: Error & { statusCode?: number }, _request, reply) => {
+  app.setErrorHandler((error: Error & { statusCode?: number; code?: string }, _request, reply) => {
     console.error('[lp] request error:', error.message);
+    if (error.code === '22P02') {
+      return reply.code(400).send({ error: 'Invalid identifier or parameter format' });
+    }
     const statusCode = error.statusCode ?? 500;
     if (statusCode >= 500) {
       return reply.code(500).send({ error: 'Internal Server Error' });
     }
-    return reply.code(statusCode).send({ error: error.message });
+    if (statusCode === 429) {
+      return reply.code(429).send({ error: 'Rate limit exceeded' });
+    }
+    if (statusCode === 400 || statusCode === 404 || statusCode === 409) {
+      return reply.code(statusCode).send({ error: error.code?.startsWith('FST_ERR') ? error.message : 'Request rejected' });
+    }
+    return reply.code(statusCode).send({ error: 'Request rejected' });
   });
 
   return app;

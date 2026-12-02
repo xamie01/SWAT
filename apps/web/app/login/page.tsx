@@ -112,7 +112,12 @@ function LoginForm() {
           </button>
         </form>
 
-        <div className="mt-6 pt-6 border-t border-border-subtle text-center">
+        <div className="mt-6 pt-6 border-t border-border-subtle text-center space-y-2">
+          <p className="text-body-sm text-on-surface-variant">
+            <Link href="/forgot-password" className="text-primary font-semibold hover:underline">
+              Forgot password?
+            </Link>
+          </p>
           <p className="text-body-sm text-on-surface-variant">
             Don't have an account?{' '}
             <Link href="/signup" className="text-primary font-semibold hover:underline">

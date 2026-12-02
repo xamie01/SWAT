@@ -71,6 +71,7 @@ function SignupForm() {
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [acceptedNotice, setAcceptedNotice] = useState<string | null>(null);
 
   const selectedTierConfig = TIER_OPTIONS.find((t) => t.key === selectedTier) || TIER_OPTIONS[1]!;
 
@@ -78,8 +79,8 @@ function SignupForm() {
     event.preventDefault();
     setError('');
 
-    if (password.length < 8) {
-      setError('Password must be at least 8 characters long.');
+    if (password.length < 12) {
+      setError('Password must be at least 12 characters long.');
       return;
     }
 
@@ -95,26 +96,17 @@ function SignupForm() {
 
     setSubmitting(true);
     try {
-      await api.post('/v1/auth/signup', {
+      const res = await api.post<{ message?: string }>('/v1/auth/signup', {
         email,
         password,
         displayName: displayName.trim() || undefined,
       });
-
-      // Session cookies are established automatically by the API response.
-      // If user selected a paid tier, direct them to billing checkout; otherwise dashboard.
-      if (selectedTier && selectedTier !== 'free') {
-        router.push(`/billing?selected=${selectedTier}`);
-      } else {
-        router.push('/dashboard');
-      }
+      setAcceptedNotice(
+        res?.message ?? 'Check your email for verification instructions or next steps to access your account.'
+      );
     } catch (caught) {
       if (caught instanceof ApiError) {
-        if (caught.status === 409) {
-          setError('An account with this email already exists. Please sign in.');
-        } else {
-          setError(caught.message || 'Signup failed.');
-        }
+        setError(caught.message || 'Signup failed.');
       } else {
         setError('Could not reach the server. Please try again.');
       }
@@ -144,6 +136,25 @@ function SignupForm() {
         <p className="text-body-sm text-on-surface-variant mb-8">
           Select your plan and set up your non-custodial copy-trading environment.
         </p>
+
+        {acceptedNotice ? (
+          <div role="status" className="rounded-xl border border-border-subtle bg-surface-container p-6 space-y-4">
+            <h2 className="text-lg font-bold text-primary">Check Your Email</h2>
+            <p className="text-sm text-on-surface-variant">{acceptedNotice}</p>
+            <div className="flex flex-wrap gap-3 pt-2">
+              <Link
+                href={selectedTier && selectedTier !== 'free' ? `/login?next=${encodeURIComponent(`/billing?selected=${selectedTier}`)}` : '/login'}
+                className="bg-primary text-white rounded-xl px-5 py-2.5 text-sm font-semibold hover:opacity-90 transition-opacity"
+              >
+                Sign in to Dashboard
+              </Link>
+              <Link href="/" className="px-4 py-2.5 text-sm font-medium text-on-surface-variant hover:text-primary">
+                Return Home
+              </Link>
+            </div>
+          </div>
+        ) : (
+        <>
 
         {/* Step 1: Select Your Tier */}
         <div className="mb-8">
@@ -245,11 +256,12 @@ function SignupForm() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <label className="flex flex-col gap-1.5">
               <span className="text-label-caps text-on-surface-variant uppercase tracking-wide text-[11px] font-medium">
-                Password (min 8 characters)
+                Password (min 12 characters)
               </span>
               <input
                 type="password"
                 required
+                minLength={12}
                 autoComplete="new-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -319,6 +331,8 @@ function SignupForm() {
             </Link>
           </p>
         </div>
+        </>
+        )}
       </div>
     </div>
   );

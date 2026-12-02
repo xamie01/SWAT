@@ -288,4 +288,8 @@ describe('admin-portfolio db queries', () => {
     expect(positions.length).toBe(1);
     expect(positions[0].id).toBe('pos-1');
   });
+
+  it('fails closed when calling default-pool admin portfolio read without an admin audit context', async () => {
+    await expect(getAdminPortfolioOverview()).rejects.toThrow(/admin audit context/);
+  });
 });

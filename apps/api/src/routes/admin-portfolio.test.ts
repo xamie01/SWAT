@@ -169,6 +169,10 @@ describe('Admin Portfolio Routes', () => {
       const body = res.json();
       expect(body.totalFleetAumUsd).toBe(25000);
       expect(body.fleetWinRatePct).toBe(72.5);
+      expect(mockDb.getAdminPortfolioOverview).toHaveBeenCalledWith(
+        undefined,
+        expect.objectContaining({ adminUserId: 'admin-123', reason: 'admin_portfolio_overview' })
+      );
     });
   });
 

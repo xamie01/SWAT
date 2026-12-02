@@ -35,7 +35,7 @@ async function setup() {
   const ports: MeCustodyPorts = { enrollment, now: () => now, deploymentId: 'inert-deployment', chainIds: { polygon: '137' }, withVerifiedConsent };
   const app = Fastify({ logger: false }); apps.push(app);
   app.addHook('onRequest', async request => {
-    const id = request.headers['x-fixture-user']; if (typeof id === 'string') request.principal = { kind: 'user', sessionId: null, user: { id } as never };
+    const id = request.headers['x-fixture-user']; if (typeof id === 'string') request.principal = { kind: 'user', sessionId: null, user: { id, emailVerifiedAt: new Date('2026-01-01T00:00:00Z') } as never };
   });
   await registerMeCustodyRoutes(app, ports);
   const post = (payload: unknown = body, user = 'user-1') => app.inject({ method: 'POST', url: '/v1/me/vault/enrollment', payload: payload as never, headers: { 'x-fixture-user': user } });
@@ -76,7 +76,7 @@ it('keyless Solana local record stays secret-free and never invokes wrapping', a
       accountAddress: request.accountAddress, secret: null, scopePolicy: { purpose: 'local-only' }, expiresAt: null } });
   // Override only the explicitly injected network configuration, not a request authority flag.
   const app = Fastify({ logger: false }); apps.push(app);
-  app.addHook('onRequest', async req => { req.principal = { kind: 'user', sessionId: null, user: { id: 'user-1' } as never }; });
+  app.addHook('onRequest', async req => { req.principal = { kind: 'user', sessionId: null, user: { id: 'user-1', emailVerifiedAt: new Date('2026-01-01T00:00:00Z') } as never }; });
   const enrollment = createCustodyEnrollment({ deploymentId: 'inert-deployment', chainIds: { solana: 'solana-mainnet' }, now: () => now,
     allocateGrantId: async () => '11111111-1111-4111-8111-111111111111',
     store: { record: async (scope, input) => { s.stored.push(input); return { ...input, userId: scope.userId,
@@ -89,7 +89,7 @@ it('keyless Solana local record stays secret-free and never invokes wrapping', a
 });
 it('providerless local enrollment is unavailable even if an account/consent label is posted', async () => {
   const app = Fastify({ logger: false }); apps.push(app);
-  app.addHook('onRequest', async request => { request.principal = { kind: 'user', sessionId: null, user: { id: 'user-1' } as never }; });
+  app.addHook('onRequest', async request => { request.principal = { kind: 'user', sessionId: null, user: { id: 'user-1', emailVerifiedAt: new Date('2026-01-01T00:00:00Z') } as never }; });
   await registerMeCustodyRoutes(app);
   const result = await app.inject({ method: 'POST', url: '/v1/me/vault/enrollment', payload: body });
   expect(result.statusCode).toBe(503); expect(result.json()).toMatchObject({ credentialsRecorded: false, executionSupported: false });

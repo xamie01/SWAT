@@ -34,7 +34,7 @@ import {
   tierAllowsChain,
   type Chain
 } from '@swat/shared';
-import { requireUser } from '../auth/plugin.js';
+import { isUserEmailVerified, requireUser, requireVerifiedEmail } from '../auth/plugin.js';
 import { registerMeFinancialRoutes, requestMeReduction, financialCapability, type MeFinancialPorts } from './me-financial.js';
 import { registerMeCustodyRoutes, enrollmentCapability, type MeCustodyPorts } from './me-custody.js';
 import type { GlobalMasterRow, GlobalWalletStatRow, SharedReadCache } from './shared-cache.js';
@@ -206,7 +206,9 @@ export async function registerMeRoutes(
       role: principal.user.role,
       tier: principal.user.tier,
       createdAt: principal.user.createdAt,
-      tierExpiresAt: principal.user.tierExpiresAt
+      tierExpiresAt: principal.user.tierExpiresAt,
+      emailVerified: isUserEmailVerified(principal.user),
+      emailVerifiedAt: principal.user.emailVerifiedAt ? new Date(principal.user.emailVerifiedAt).toISOString() : null
     };
 
     const { balanceRows, subscriptions, settingsRows } = await inTenantReadTx(scope, async (txQuery) => {
@@ -384,7 +386,7 @@ export async function registerMeRoutes(
   // reducing handoff and receipt settlement is available at these entry points.
   const unavailablePositionExit = async (request: FastifyRequest, reply: FastifyReply) => {
     reply.header('Cache-Control', 'no-store');
-    if (!requireUser(request, reply)) return;
+    if (!requireVerifiedEmail(request, reply)) return;
     return reply.code(503).send({
       code: 'POSITION_EXIT_UNAVAILABLE', supported: false,
       reducingExecution: spotReducingCapability(),
@@ -468,7 +470,7 @@ export async function registerMeRoutes(
   });
 
   app.post('/v1/me/vault/revoke', async (request, reply) => {
-    const scope = requireUser(request, reply);
+    const scope = requireVerifiedEmail(request, reply);
     if (!scope) return;
     const bodySchema = z.object({
       chain: z.enum(['solana', 'robinhood-chain', 'polygon', 'all'])
@@ -508,7 +510,7 @@ export async function registerMeRoutes(
 
   app.post('/v1/me/vault/grant', async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
-    const scope = requireUser(request, reply);
+    const scope = requireVerifiedEmail(request, reply);
     if (!scope) return;
     const bodySchema = z.object({
       chain: z.enum(['solana', 'robinhood-chain', 'polygon']),
@@ -718,7 +720,7 @@ export async function registerMeRoutes(
   });
 
   app.post('/v1/me/wallets', async (request, reply) => {
-    const scope = requireUser(request, reply);
+    const scope = requireVerifiedEmail(request, reply);
     if (!scope) return;
     const principal = request.principal;
     if (principal?.kind !== 'user') return reply.code(401).send({ error: 'Unauthorized' });
@@ -810,7 +812,7 @@ export async function registerMeRoutes(
   });
 
   app.delete('/v1/me/wallets/:address', async (request, reply) => {
-    const scope = requireUser(request, reply);
+    const scope = requireVerifiedEmail(request, reply);
     if (!scope) return;
     const { address } = request.params as { address: string };
     const q = request.query as { chain?: string };
@@ -850,7 +852,7 @@ export async function registerMeRoutes(
   });
 
   app.post('/v1/me/wallets/:address/close-all', async (request, reply) => {
-    const scope = requireUser(request, reply);
+    const scope = requireVerifiedEmail(request, reply);
     if (!scope) return;
     const { address } = request.params as { address: string };
     const q = request.query as { chain?: string };
@@ -990,7 +992,7 @@ export async function registerMeRoutes(
   });
 
   app.post('/v1/me/tokens/backfill', async (request, reply) => {
-    const scope = requireUser(request, reply);
+    const scope = requireVerifiedEmail(request, reply);
     if (!scope) return;
     const principal = request.principal;
     if (principal?.kind !== 'user') return reply.code(401).send({ error: 'Unauthorized' });
@@ -1171,7 +1173,7 @@ export async function registerMeRoutes(
   app.post('/v1/me/perps/positions/:id/close', async (request, reply) => {
     if (options.financial?.reducing) return requestMeReduction(request, reply, options.financial.reducing, 'polymarket-perps');
     reply.header('Cache-Control', 'no-store');
-    const scope = requireUser(request, reply);
+    const scope = requireVerifiedEmail(request, reply);
     if (!scope) return;
     const { id } = request.params as { id: string };
     try {

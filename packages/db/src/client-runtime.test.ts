@@ -3,6 +3,7 @@ import {
   attachPoolErrorHandler,
   buildDatabaseRuntimeConfig,
   createPoolCloser,
+  getPgBouncerTransactionTimeouts,
   installDatabaseShutdownHandlers,
   type DatabaseShutdownProcess
 } from './client-runtime.js';
@@ -85,6 +86,27 @@ describe('database runtime configuration', () => {
     const configViaPort = buildDatabaseRuntimeConfig('postgresql://db:6432/swat', {});
     expect(configViaPort.pool.statement_timeout).toBeUndefined();
     expect(configViaPort.pool.idle_in_transaction_session_timeout).toBeUndefined();
+  });
+
+  it('computes transaction-local PgBouncer timeouts only when PgBouncer is active', () => {
+    expect(getPgBouncerTransactionTimeouts('postgresql://db:5432/swat', {})).toBeNull();
+    expect(
+      getPgBouncerTransactionTimeouts('postgresql://db:6432/swat', {
+        DB_QUERY_TIMEOUT_MS: '45000',
+        DB_IDLE_TRANSACTION_TIMEOUT_MS: '30000'
+      })
+    ).toEqual({
+      queryTimeoutMs: 45_000,
+      idleTransactionTimeoutMs: 30_000
+    });
+    expect(
+      getPgBouncerTransactionTimeouts('postgresql://db:5432/swat', {
+        DB_PGBOUNCER: 'true'
+      })
+    ).toEqual({
+      queryTimeoutMs: 60_000,
+      idleTransactionTimeoutMs: 60_000
+    });
   });
 });
 

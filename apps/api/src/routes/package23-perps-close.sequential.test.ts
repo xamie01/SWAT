@@ -44,7 +44,8 @@ async function serverFor(principal: 'user' | 'service' | 'anonymous' = 'user') {
   server.addHook('onRequest', async request => {
     if (principal === 'user') {
       request.principal = { kind: 'user', sessionId: null, user: {
-        id: USER, email: 'fixture@example.invalid', role: 'user', status: 'active', tier: 'free'
+        id: USER, email: 'fixture@example.invalid', role: 'user', status: 'active', tier: 'free',
+        emailVerifiedAt: new Date('2026-01-01T00:00:00Z')
       } as never };
     } else if (principal === 'service') {
       request.principal = { kind: 'service' };

@@ -1,4 +1,5 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
 import {
   createLpCopySubscription,
   getLpPosition,
@@ -13,12 +14,14 @@ import {
   untrackLpWallet,
   updateLpCopySubscriptionStatus,
   type LpCopySubscriptionStatus,
+  type LpIdempotencyInput,
+  type LpIdempotentResult,
   type UserScope
 } from '@swat/db';
-import { isLpChain, type LpChain, type LpProtocol } from '@swat/shared';
+import { isLpChain, isLpProtocol, type LpChain, type LpProtocol } from '@swat/shared';
 import { rankPoolsByVolumeToActiveLiquidity } from './scanner/ranking.js';
 import { rankHotNewLaunches } from './scanner/new-launches.js';
-import { requireUser, registerLpAuth, type LpAuthOptions } from './auth.js';
+import { requireUser, requireVerifiedEmail, registerLpAuth, type LpAuthOptions } from './auth.js';
 import { buildExactPosition, buildPosition, type BuildPositionDeps, type BuildPositionResult } from './builder/build-position.js';
 import { lpRaw, lpSnapshot, type LpExactAcquisitionRequest } from '@swat/db/dist/lp-exact.js';
 import { listStrategyTemplates } from './builder/templates.js';
@@ -61,8 +64,15 @@ function clampOffset(raw: unknown): number {
   return parsed;
 }
 
+export type LpIdempotentRunner = <T>(
+  scope: UserScope,
+  input: LpIdempotencyInput,
+  work: () => Promise<T>
+) => Promise<LpIdempotentResult<T>>;
+
 export type LpRoutesDeps = BuildPositionDeps & {
   readonly operations?: LpOperationDeps;
+  readonly idempotent?: LpIdempotentRunner;
   /** Test seam: override the entrypoint itself. */
   readonly build?: typeof buildPosition;
   /**
@@ -89,6 +99,57 @@ export type LpRoutesDeps = BuildPositionDeps & {
     readonly poolAddress: string;
   }) => Promise<void>;
 };
+
+const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
+function requireIdempotencyKey(request: FastifyRequest, reply: FastifyReply): string | null {
+  const raw = request.headers['idempotency-key'];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof value !== 'string' || !IDEMPOTENCY_KEY_RE.test(value.trim())) {
+    void reply.code(400).send({
+      error: 'Valid Idempotency-Key header is required',
+      code: 'idempotency_key_required'
+    });
+    return null;
+  }
+  return value.trim();
+}
+
+function isErrorNamedOrCoded(error: unknown, name: string, code: string): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as { name?: unknown; code?: unknown };
+  return candidate.name === name || candidate.code === code;
+}
+
+const copySubscribeSchema = z
+  .object({
+    masterWalletAddress: z.string().trim().min(5).max(150),
+    chain: z.string().refine(isLpChain, 'unsupported chain'),
+    venue: z.string().refine(isLpProtocol, 'unsupported venue'),
+    allocatedBudgetUsd: z.number().finite().positive().max(1_000_000_000),
+    maxCapitalPerPositionUsd: z.number().finite().positive().max(1_000_000_000)
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (!value.masterWalletAddress.startsWith(`${value.chain}:`)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['masterWalletAddress'],
+        message: 'masterWalletAddress must be chain-prefixed'
+      });
+    }
+  });
+
+async function runIdempotent<T>(
+  deps: LpRoutesDeps,
+  scope: UserScope,
+  input: LpIdempotencyInput,
+  work: () => Promise<T>
+): Promise<T> {
+  if (!deps.idempotent) return work();
+  const outcome = await deps.idempotent(scope, input, work);
+  return outcome.body;
+}
 
 export async function registerLpRoutes(app: FastifyInstance, deps: LpRoutesDeps): Promise<void> {
   // Health first — it is the only public path.
@@ -246,13 +307,26 @@ export async function registerLpRoutes(app: FastifyInstance, deps: LpRoutesDeps)
       reason: 'trusted exact quote/receipt protocol provider unavailable' };
   });
   app.post('/v1/lp/positions/deploy-exact', async (request, reply) => {
-    const scope = requireUser(request, reply); if (!scope) return;
+    const scope = requireVerifiedEmail(request, reply); if (!scope) return;
+    const idempotencyKey = requireIdempotencyKey(request, reply); if (!idempotencyKey) return;
     if (!exactBody(request.body)) return reply.code(400).send({ error: 'exact rawscale acquisition DTO required' });
     if (!deps.exactPaper) return reply.code(503).send({ error: 'LP exact quote/receipt capability unavailable' });
     try {
-      const position = await buildExactPosition(deps, scope, lpSnapshot(request.body));
-      return { positionId: position.id, position, mode: 'paper', broadcast: false, capabilities: deps.exactPaper.capabilities() };
-    } catch { return reply.code(409).send({ error: 'LP exact acquisition refused', requestId: request.id }); }
+      return await runIdempotent(
+        deps,
+        scope,
+        { routeKey: 'POST /v1/lp/positions/deploy-exact', idempotencyKey, payload: request.body },
+        async () => {
+          const position = await buildExactPosition(deps, scope, lpSnapshot(request.body as LpExactAcquisitionRequest));
+          return { positionId: position.id, position, mode: 'paper', broadcast: false, capabilities: deps.exactPaper!.capabilities() };
+        }
+      );
+    } catch (error) {
+      if (isErrorNamedOrCoded(error, 'LpIdempotencyConflictError', 'IDEMPOTENCY_CONFLICT')) {
+        return reply.code(409).send({ error: 'Idempotency-Key conflict', code: 'idempotency_conflict' });
+      }
+      return reply.code(409).send({ error: 'LP exact acquisition refused', requestId: request.id });
+    }
   });
   app.get('/v1/lp/positions/:positionId/exact', async (request, reply) => {
     const scope = requireUser(request, reply); if (!scope) return;
@@ -271,29 +345,44 @@ export async function registerLpRoutes(app: FastifyInstance, deps: LpRoutesDeps)
     return { operation, broadcast: false };
   });
   app.post('/v1/lp/copy/mint-exact', async (request, reply) => {
-    const scope = requireUser(request, reply); if (!scope) return;
+    const scope = requireVerifiedEmail(request, reply); if (!scope) return;
+    const idempotencyKey = requireIdempotencyKey(request, reply); if (!idempotencyKey) return;
     const body = request.body;
     if (!keysOnly(body, ['subscriptionId', 'eventId', 'assetScale']) || typeof body.subscriptionId !== 'string'
         || typeof body.eventId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(body.eventId)
         || !Number.isInteger(body.assetScale) || Number(body.assetScale) < 0 || Number(body.assetScale) > 30) return reply.code(400).send({ error: 'exact canonical copy identity required' });
     if (!deps.exactPaper) return reply.code(503).send({ error: 'LP canonical copy capability unavailable' });
     try {
-      const position = await deps.exactPaper.copyMint(scope, { subscriptionId: body.subscriptionId, eventId: body.eventId, assetScale: Number(body.assetScale) });
-      return { position, mode: 'paper', broadcast: false, capabilities: deps.exactPaper.capabilities() };
-    } catch { return reply.code(409).send({ error: 'LP canonical copy refused', requestId: request.id }); }
+      return await runIdempotent(
+        deps,
+        scope,
+        { routeKey: 'POST /v1/lp/copy/mint-exact', idempotencyKey, payload: body },
+        async () => {
+          const position = await deps.exactPaper!.copyMint(scope, { subscriptionId: String(body.subscriptionId), eventId: String(body.eventId), assetScale: Number(body.assetScale) });
+          return { position, mode: 'paper', broadcast: false, capabilities: deps.exactPaper!.capabilities() };
+        }
+      );
+    } catch (error) {
+      if (isErrorNamedOrCoded(error, 'LpIdempotencyConflictError', 'IDEMPOTENCY_CONFLICT')) {
+        return reply.code(409).send({ error: 'Idempotency-Key conflict', code: 'idempotency_conflict' });
+      }
+      return reply.code(409).send({ error: 'LP canonical copy refused', requestId: request.id });
+    }
   });
 
   // Legacy numeric admission is explicitly unavailable; it cannot preserve fractional raw quantities.
   app.post('/v1/lp/positions/deploy', async (request, reply) => {
-    const scope = requireUser(request, reply); if (!scope) return;
+    const scope = requireVerifiedEmail(request, reply); if (!scope) return;
     return reply.code(503).send({ error: 'LP legacy numeric acquisition unavailable; use exact rawscale DTO' });
   });
 
   // Track I: manual rebalance trigger — the user IS the consent, so the
   // auto-rebalance opt-in does not apply here.
   app.post('/v1/lp/positions/:positionId/rebalance', async (request, reply) => {
-    const scope = requireUser(request, reply);
+    const scope = requireVerifiedEmail(request, reply);
     if (!scope) return;
+    const idempotencyKey = requireIdempotencyKey(request, reply);
+    if (!idempotencyKey) return;
     const { positionId } = request.params as { positionId: string };
 
     if (!deps.operations?.exactPaper) return reply.code(503).send({ error: 'LP exact durable receipt operations unavailable' });
@@ -301,35 +390,64 @@ export async function registerLpRoutes(app: FastifyInstance, deps: LpRoutesDeps)
     if (!keysOnly(body, ['operationKey']) || typeof body.operationKey !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(body.operationKey)) return reply.code(400).send({ error: 'operationKey required' });
     const key = body.operationKey;
     try {
-      return await requestLpOperation(deps.operations, scope, { positionId, operationKey: key, kind: 'rebalance' });
-    } catch {
+      return await runIdempotent(
+        deps,
+        scope,
+        { routeKey: `POST /v1/lp/positions/${positionId}/rebalance`, idempotencyKey, payload: body },
+        () => requestLpOperation(deps.operations!, scope, { positionId, operationKey: key, kind: 'rebalance' })
+      );
+    } catch (error) {
+      if (isErrorNamedOrCoded(error, 'LpIdempotencyConflictError', 'IDEMPOTENCY_CONFLICT')) {
+        return reply.code(409).send({ error: 'Idempotency-Key conflict', code: 'idempotency_conflict' });
+      }
       return reply.code(409).send({ error: 'LP operation refused', requestId: request.id });
     }
   });
 
   // Track I: auto-rebalance opt-in toggle.
   app.patch('/v1/lp/positions/:positionId/auto-rebalance', async (request, reply) => {
-    const scope = requireUser(request, reply);
+    const scope = requireVerifiedEmail(request, reply);
     if (!scope) return;
+    const idempotencyKey = requireIdempotencyKey(request, reply);
+    if (!idempotencyKey) return;
     const { positionId } = request.params as { positionId: string };
     const body = request.body;
     if (!keysOnly(body, ['enabled']) || typeof body.enabled !== 'boolean') {
       return reply.code(400).send({ error: 'enabled (boolean) is required' });
     }
 
-    const position = await getLpPosition(scope, positionId);
-    if (!position) {
-      return reply.code(404).send({ error: 'position not found' });
+    const enabled = body.enabled;
+    try {
+      const outcome = await runIdempotent(
+        deps,
+        scope,
+        { routeKey: `PATCH /v1/lp/positions/${positionId}/auto-rebalance`, idempotencyKey, payload: body },
+        async () => {
+          const position = await getLpPosition(scope, positionId);
+          if (!position) return null;
+          await setLpPositionAutoRebalance(scope, positionId, enabled);
+          return { positionId, autoRebalance: enabled };
+        }
+      );
+      if (!outcome) {
+        return reply.code(404).send({ error: 'position not found' });
+      }
+      return outcome;
+    } catch (error) {
+      if (isErrorNamedOrCoded(error, 'LpIdempotencyConflictError', 'IDEMPOTENCY_CONFLICT')) {
+        return reply.code(409).send({ error: 'Idempotency-Key conflict', code: 'idempotency_conflict' });
+      }
+      throw error;
     }
-    await setLpPositionAutoRebalance(scope, positionId, body.enabled);
-    return { positionId, autoRebalance: body.enabled };
   });
 
   // Close admission never closes financial state. Only a durable bound paper receipt can settle zero inventory.
   // No reserve sweep is inferred from a client gain or a projection.
   app.post('/v1/lp/positions/:positionId/close', async (request, reply) => {
-    const scope = requireUser(request, reply);
+    const scope = requireVerifiedEmail(request, reply);
     if (!scope) return;
+    const idempotencyKey = requireIdempotencyKey(request, reply);
+    if (!idempotencyKey) return;
     const { positionId } = request.params as { positionId: string };
 
     if (!deps.operations?.exactPaper) return reply.code(503).send({ error: 'LP exact durable receipt operations unavailable' });
@@ -337,8 +455,16 @@ export async function registerLpRoutes(app: FastifyInstance, deps: LpRoutesDeps)
     if (!keysOnly(body, ['operationKey']) || typeof body.operationKey !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(body.operationKey)) return reply.code(400).send({ error: 'operationKey required' });
     const key = body.operationKey;
     try {
-      return await requestLpOperation(deps.operations, scope, { positionId, operationKey: key, kind: 'close' });
-    } catch {
+      return await runIdempotent(
+        deps,
+        scope,
+        { routeKey: `POST /v1/lp/positions/${positionId}/close`, idempotencyKey, payload: body },
+        () => requestLpOperation(deps.operations!, scope, { positionId, operationKey: key, kind: 'close' })
+      );
+    } catch (error) {
+      if (isErrorNamedOrCoded(error, 'LpIdempotencyConflictError', 'IDEMPOTENCY_CONFLICT')) {
+        return reply.code(409).send({ error: 'Idempotency-Key conflict', code: 'idempotency_conflict' });
+      }
       return reply.code(409).send({ error: 'LP operation refused', requestId: request.id });
     }
   });
@@ -408,40 +534,38 @@ export async function registerLpRoutes(app: FastifyInstance, deps: LpRoutesDeps)
 
   // Track 2: LP Copy-Trading Subscriptions
   app.post('/v1/lp/copy/subscribe', async (request, reply) => {
-    const scope = requireUser(request, reply);
+    const scope = requireVerifiedEmail(request, reply);
     if (!scope) return;
-    const body = request.body as {
-      masterWalletAddress?: string;
-      chain?: string;
-      venue?: string;
-      allocatedBudgetUsd?: number;
-      maxCapitalPerPositionUsd?: number;
-    };
-    if (!body.masterWalletAddress || !body.chain || !body.venue || !body.allocatedBudgetUsd || !body.maxCapitalPerPositionUsd) {
-      return reply.code(400).send({ error: 'masterWalletAddress, chain, venue, allocatedBudgetUsd, and maxCapitalPerPositionUsd are required' });
-    }
-    if (!isLpChain(body.chain)) {
-      return reply.code(400).send({ error: `unsupported chain: ${body.chain}` });
-    }
-    if (!body.masterWalletAddress.startsWith(`${body.chain}:`)) {
-      return reply.code(400).send({ error: 'masterWalletAddress must be chain-prefixed' });
-    }
-    if (Number(body.allocatedBudgetUsd) <= 0 || Number(body.maxCapitalPerPositionUsd) <= 0) {
-      return reply.code(400).send({ error: 'budget and max capital must be strictly positive' });
+    const idempotencyKey = requireIdempotencyKey(request, reply);
+    if (!idempotencyKey) return;
+
+    const parsed = copySubscribeSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Invalid copy subscription parameters' });
     }
 
     try {
       // Subscriptions are tenant data; only the service-key routes may manage
       // the platform wallet registry. Discovery onboarding needs its own proof.
       const subscription = await createLpCopySubscription(scope, {
-        masterWalletAddress: body.masterWalletAddress,
-        chain: body.chain as LpChain,
-        venue: body.venue as LpProtocol,
-        allocatedBudgetUsd: Number(body.allocatedBudgetUsd),
-        maxCapitalPerPositionUsd: Number(body.maxCapitalPerPositionUsd)
+        masterWalletAddress: parsed.data.masterWalletAddress,
+        chain: parsed.data.chain as LpChain,
+        venue: parsed.data.venue as LpProtocol,
+        allocatedBudgetUsd: parsed.data.allocatedBudgetUsd,
+        maxCapitalPerPositionUsd: parsed.data.maxCapitalPerPositionUsd,
+        idempotencyKey
       });
       return subscription;
     } catch (error) {
+      if (isErrorNamedOrCoded(error, 'QuotaExceededError', 'QUOTA_EXCEEDED')) {
+        return reply.code(402).send({ error: 'Tier copy-subscription quota exceeded', code: 'quota_exceeded' });
+      }
+      if (isErrorNamedOrCoded(error, 'LpIdempotencyConflictError', 'IDEMPOTENCY_CONFLICT')) {
+        return reply.code(409).send({ error: 'Idempotency-Key conflict', code: 'idempotency_conflict' });
+      }
+      if (isErrorNamedOrCoded(error, 'DatabaseError', '22P02')) {
+        return reply.code(400).send({ error: 'Invalid identifier format' });
+      }
       return reply.code(400).send({ error: 'failed to create subscription', requestId: request.id });
     }
   });
@@ -456,25 +580,53 @@ export async function registerLpRoutes(app: FastifyInstance, deps: LpRoutesDeps)
   });
 
   app.patch('/v1/lp/copy/subscriptions/:subscriptionId', async (request, reply) => {
-    const scope = requireUser(request, reply);
+    const scope = requireVerifiedEmail(request, reply);
     if (!scope) return;
+    const idempotencyKey = requireIdempotencyKey(request, reply);
+    if (!idempotencyKey) return;
     const { subscriptionId } = request.params as { subscriptionId: string };
     const body = request.body as { status?: string };
-    if (!body.status || !['active', 'paused', 'closed'].includes(body.status)) {
+    if (!body?.status || !['active', 'paused', 'closed'].includes(body.status)) {
       return reply.code(400).send({ error: 'status must be active, paused, or closed' });
     }
-    const updated = await updateLpCopySubscriptionStatus(scope, subscriptionId, body.status as LpCopySubscriptionStatus);
-    if (!updated) return reply.code(404).send({ error: 'subscription not found' });
-    return updated;
+    try {
+      const updated = await runIdempotent(
+        deps,
+        scope,
+        { routeKey: `PATCH /v1/lp/copy/subscriptions/${subscriptionId}`, idempotencyKey, payload: body },
+        () => updateLpCopySubscriptionStatus(scope, subscriptionId, body.status as LpCopySubscriptionStatus)
+      );
+      if (!updated) return reply.code(404).send({ error: 'subscription not found' });
+      return updated;
+    } catch (error) {
+      if (isErrorNamedOrCoded(error, 'LpIdempotencyConflictError', 'IDEMPOTENCY_CONFLICT')) {
+        return reply.code(409).send({ error: 'Idempotency-Key conflict', code: 'idempotency_conflict' });
+      }
+      throw error;
+    }
   });
 
   app.delete('/v1/lp/copy/subscriptions/:subscriptionId', async (request, reply) => {
-    const scope = requireUser(request, reply);
+    const scope = requireVerifiedEmail(request, reply);
     if (!scope) return;
+    const idempotencyKey = requireIdempotencyKey(request, reply);
+    if (!idempotencyKey) return;
     const { subscriptionId } = request.params as { subscriptionId: string };
-    const updated = await updateLpCopySubscriptionStatus(scope, subscriptionId, 'closed');
-    if (!updated) return reply.code(404).send({ error: 'subscription not found' });
-    return { ok: true, subscription: updated };
+    try {
+      const updated = await runIdempotent(
+        deps,
+        scope,
+        { routeKey: `DELETE /v1/lp/copy/subscriptions/${subscriptionId}`, idempotencyKey, payload: { subscriptionId } },
+        () => updateLpCopySubscriptionStatus(scope, subscriptionId, 'closed')
+      );
+      if (!updated) return reply.code(404).send({ error: 'subscription not found' });
+      return { ok: true, subscription: updated };
+    } catch (error) {
+      if (isErrorNamedOrCoded(error, 'LpIdempotencyConflictError', 'IDEMPOTENCY_CONFLICT')) {
+        return reply.code(409).send({ error: 'Idempotency-Key conflict', code: 'idempotency_conflict' });
+      }
+      throw error;
+    }
   });
 
   app.get('/v1/lp/copy/executions', async (request, reply) => {

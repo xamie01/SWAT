@@ -25,7 +25,7 @@ import {
   type UserBillingStatus
 } from '@swat/db';
 import { forUser, type UserScope } from '@swat/db';
-import { requireRole, requireUser } from '../auth/plugin.js';
+import { requireRole, requireUser, requireVerifiedEmail } from '../auth/plugin.js';
 
 export interface BillingDependencies {
   readonly createPaymentIntent: (scope: UserScope, planId: BillingPlanId) => Promise<PaymentIntentRecord>;
@@ -59,9 +59,19 @@ export interface BillingDependencies {
   readonly onUsersDowngraded?: (userIds: readonly string[]) => Promise<void> | void;
 }
 
+export function getConfiguredTreasuryAddresses(): {
+  solana: string | null;
+  polygon: string | null;
+} {
+  return {
+    solana: process.env.TREASURY_SOLANA_ADDRESS?.trim() || null,
+    polygon: process.env.TREASURY_POLYGON_ADDRESS?.trim() || null
+  };
+}
+
 export const DEFAULT_TREASURY_ADDRESSES = {
-  solana: process.env.TREASURY_SOLANA_ADDRESS || 'WAKETreasurySolana1111111111111111111111111',
-  polygon: process.env.TREASURY_POLYGON_ADDRESS || '0xWAKETreasuryPolygon00000000000000000000000'
+  solana: process.env.TREASURY_SOLANA_ADDRESS?.trim() || null,
+  polygon: process.env.TREASURY_POLYGON_ADDRESS?.trim() || null
 } as const;
 
 /**
@@ -308,7 +318,7 @@ export async function registerBillingRoutes(
       plans: Object.values(BILLING_PLANS),
       acceptedCurrencies: ['USDC'],
       usdcMints: USDC_MINTS,
-      treasuryAddresses: DEFAULT_TREASURY_ADDRESSES
+      treasuryAddresses: getConfiguredTreasuryAddresses()
     });
   });
 
@@ -339,7 +349,7 @@ export async function registerBillingRoutes(
    * User-scoped: generates a unique reference memo for external / exchange deposit.
    */
   app.post('/v1/billing/crypto/intent', async (request, reply: FastifyReply) => {
-    const scope = requireUser(request, reply);
+    const scope = requireVerifiedEmail(request, reply);
     if (!scope) return;
     const parsed = intentBodySchema.safeParse(request.body);
     if (!parsed.success) {
@@ -349,11 +359,19 @@ export async function registerBillingRoutes(
       });
     }
 
+    const treasuryAddresses = getConfiguredTreasuryAddresses();
+    if (!treasuryAddresses.solana && !treasuryAddresses.polygon) {
+      return reply.code(503).send({
+        error: 'Service Unavailable',
+        message: 'Billing treasury addresses are not configured.'
+      });
+    }
+
     try {
       const intent = await deps.createPaymentIntent(scope, parsed.data.planId);
       return reply.code(201).send({
         intent,
-        treasuryAddresses: DEFAULT_TREASURY_ADDRESSES
+        treasuryAddresses
       });
     } catch (error) {
       return reply.code(400).send({
@@ -368,7 +386,7 @@ export async function registerBillingRoutes(
    * User-scoped: verifies on-chain transaction hash and unlocks the subscription immediately.
    */
   app.post('/v1/billing/crypto/verify', async (request, reply: FastifyReply) => {
-    const scope = requireUser(request, reply);
+    const scope = requireVerifiedEmail(request, reply);
     if (!scope) return;
     const parsed = verifyBodySchema.safeParse(request.body);
     if (!parsed.success) {
@@ -420,7 +438,13 @@ export async function registerBillingRoutes(
       }
     }
 
-    const treasury = DEFAULT_TREASURY_ADDRESSES[chain];
+    const treasury = getConfiguredTreasuryAddresses()[chain];
+    if (!treasury) {
+      return reply.code(503).send({
+        error: 'Service Unavailable',
+        message: `Billing treasury address for ${chain} is not configured.`
+      });
+    }
 
     // 1. Verify on-chain transfer
     const verification = await deps.verifyOnChainPayment({

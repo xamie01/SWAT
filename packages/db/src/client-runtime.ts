@@ -112,6 +112,36 @@ export function buildDatabaseRuntimeConfig(
   };
 }
 
+export interface PgBouncerTransactionTimeouts {
+  readonly queryTimeoutMs: number;
+  readonly idleTransactionTimeoutMs: number;
+}
+
+export function getPgBouncerTransactionTimeouts(
+  connectionString = process.env.DATABASE_URL ?? '',
+  env: NodeJS.ProcessEnv = process.env
+): PgBouncerTransactionTimeouts | null {
+  const isPgBouncer = env.DB_PGBOUNCER === 'true' || connectionString.includes(':6432');
+  if (!isPgBouncer) return null;
+
+  return {
+    queryTimeoutMs: readBoundedInteger(
+      env,
+      'DB_QUERY_TIMEOUT_MS',
+      DEFAULT_QUERY_TIMEOUT_MS,
+      1_000,
+      900_000
+    ),
+    idleTransactionTimeoutMs: readBoundedInteger(
+      env,
+      'DB_IDLE_TRANSACTION_TIMEOUT_MS',
+      DEFAULT_IDLE_TRANSACTION_TIMEOUT_MS,
+      1_000,
+      900_000
+    )
+  };
+}
+
 export function attachPoolErrorHandler(
   source: PoolErrorSource,
   logError: (message: string, error: unknown) => void = console.error

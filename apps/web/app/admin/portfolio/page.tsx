@@ -672,21 +672,12 @@ export default function AdminPortfolioPage() {
                               <div className="text-sm font-mono font-bold text-primary">
                                 ${(pos.confirmedQuantity * pos.currentPriceUsd).toFixed(2)}
                               </div>
-                              <button
-                                onClick={async () => {
-                                  if (confirm('Force exit this position immediately on-chain?')) {
-                                    try {
-                                      await api.post(`/v1/me/positions/${pos.id}/exit`, {});
-                                      alert('Exit order submitted');
-                                    } catch (err: any) {
-                                      alert(`Exit failed: ${err.message}`);
-                                    }
-                                  }
-                                }}
-                                className="mt-1 px-2.5 py-1 bg-status-error/10 hover:bg-status-error text-status-error hover:text-white border border-status-error/30 rounded text-xs font-bold transition-colors"
+                              <span
+                                title="Admin fleet view is read-only; spot position reduction requires the user session custody path."
+                                className="mt-1 inline-block px-2.5 py-1 bg-surface-container border border-border-subtle rounded text-[11px] font-semibold text-on-surface-variant"
                               >
-                                Force Exit
-                              </button>
+                                Read-Only View
+                              </span>
                             </div>
                           </div>
                         ))

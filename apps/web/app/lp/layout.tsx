@@ -70,13 +70,14 @@ export default function LpLayout({ children }: { children: React.ReactNode }) {
         {navLinks.map((item) => {
           const isActive =
             pathname === item.href ||
-            (pathname === '/lp' && item.href === '/lp/discover') ||
-            (pathname.startsWith('/lp/copy') && item.href === '/lp/copy');
+            pathname.startsWith(`${item.href}/`) ||
+            (pathname === '/lp' && item.href === '/lp/discover');
 
           return (
             <Link
               key={item.href}
               href={item.href}
+              aria-current={isActive ? 'page' : undefined}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all shrink-0 whitespace-nowrap active:scale-95 ${
                 isActive
                   ? 'bg-primary text-on-primary shadow-sm'

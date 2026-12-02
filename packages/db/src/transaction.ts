@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
 import { pool } from './client.js';
+import { getPgBouncerTransactionTimeouts } from './client-runtime.js';
 import { resolveReadPool, type ConnectablePool } from './runtime-client-registry.js';
 
 /**
@@ -57,6 +58,14 @@ async function runPoolTransaction<T>(
   try {
     await client.query(begin);
     if (sessionError) throw sessionError;
+    const pgBouncerTimeouts = getPgBouncerTransactionTimeouts();
+    if (pgBouncerTimeouts) {
+      await client.query(
+        "SELECT set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true)",
+        [String(pgBouncerTimeouts.queryTimeoutMs), String(pgBouncerTimeouts.idleTransactionTimeoutMs)]
+      );
+      if (sessionError) throw sessionError;
+    }
     const result = await operation(client);
     if (sessionError) throw sessionError;
     const commit = await client.query('COMMIT');

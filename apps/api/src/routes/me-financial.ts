@@ -4,7 +4,7 @@ import { WithdrawalProtocolError, financialHash, type FinancialRecord, type With
 import type { WithdrawalService } from '@swat/db/dist/withdrawal-service.js';
 import type { ReducingService } from '@swat/db/dist/reducing-service.js';
 import type { ReducingIntent } from '@swat/db/dist/reducing-contract.js';
-import { requireUser } from '../auth/plugin.js';
+import { requireUser, requireVerifiedEmail } from '../auth/plugin.js';
 
 /** Admission/status only. The API receives no execution, receipt-admission or signing port. */
 export interface MeFinancialPorts {
@@ -75,7 +75,7 @@ export async function registerMeFinancialRoutes(app: FastifyInstance, ports?: Me
     capability: financialCapability(false), message: 'Withdrawals are unavailable. No code was sent, authorization recorded, or transfer queued.' });
   app.post('/v1/me/trading/withdraw/request-otp', async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
-    const scope = requireUser(request, reply); if (!scope) return;
+    const scope = requireVerifiedEmail(request, reply); if (!scope) return;
     if (!ports?.withdrawal) return unavailable(reply);
     const parsed = withdrawalRequestSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ code: 'INVALID_EXACT_WITHDRAWAL' });
@@ -88,7 +88,7 @@ export async function registerMeFinancialRoutes(app: FastifyInstance, ports?: Me
   });
   app.post('/v1/me/trading/withdraw', async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
-    const scope = requireUser(request, reply); if (!scope) return;
+    const scope = requireVerifiedEmail(request, reply); if (!scope) return;
     if (!ports?.withdrawal) return unavailable(reply);
     const parsed = withdrawalConfirmSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ code: 'INVALID_WITHDRAWAL_CONFIRMATION' });
@@ -130,7 +130,7 @@ export async function registerMeFinancialRoutes(app: FastifyInstance, ports?: Me
 }
 export async function requestMeReduction(request: FastifyRequest, reply: FastifyReply, service: NonNullable<MeFinancialPorts['reducing']>, venue: 'spot' | 'polymarket-perps') {
   reply.header('Cache-Control', 'no-store');
-  const scope = requireUser(request, reply); if (!scope) return;
+  const scope = requireVerifiedEmail(request, reply); if (!scope) return;
   const id = text.safeParse((request.params as { id: string }).id);
   const parsed = reducingRequestSchema.safeParse(request.body);
   if (!parsed.success || !id.success) return reply.code(400).send({ code: 'INVALID_EXACT_REDUCTION' });

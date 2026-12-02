@@ -28,6 +28,11 @@ LimitNOFILE=65536
 
 # Code/releases must be root-owned, readable by swat-api, and not writable by any service principal.
 # Provision /etc/swat/api.env root:swat-api 0640; do not put secrets in the release.
+# Required multi-worker / high-concurrency settings in /etc/swat/api.env:
+#   API_WORKERS=4                              (with ExecStart=/usr/bin/node /opt/swat/current/apps/api/dist/cluster.js)
+#   RATE_LIMIT_USE_REDIS=true
+#   RATE_LIMIT_REDIS_URL=redis://127.0.0.1:6380 (isolated allkeys-lru instance, separate from session/pubsub REDIS_URL)
+#   RATE_LIMIT_TRUSTED_PROXY=127.0.0.1          (when fronted by Nginx real_ip normalization)
 # StateDirectory/RuntimeDirectory are the only persistent/runtime write locations.
 CapabilityBoundingSet=
 AmbientCapabilities=

@@ -37,6 +37,7 @@ interface SerializedSession {
     readonly tierExpiresAt: string | null;
     readonly status: UserRecord['status'];
     readonly createdAt: string;
+    readonly emailVerifiedAt: string | null;
   };
 }
 
@@ -66,7 +67,8 @@ function serializeSession(resolved: ResolvedSession): string {
       tier: resolved.user.tier,
       tierExpiresAt: resolved.user.tierExpiresAt ? resolved.user.tierExpiresAt.toISOString() : null,
       status: resolved.user.status,
-      createdAt: resolved.user.createdAt.toISOString()
+      createdAt: resolved.user.createdAt.toISOString(),
+      emailVerifiedAt: resolved.user.emailVerifiedAt ? new Date(resolved.user.emailVerifiedAt).toISOString() : null
     }
   };
   return JSON.stringify(payload);
@@ -80,8 +82,10 @@ function deserializeSession(raw: string): ResolvedSession | null {
     }
     const createdAt = new Date(parsed.user.createdAt);
     const tierExpiresAt = parsed.user.tierExpiresAt ? new Date(parsed.user.tierExpiresAt) : null;
+    const emailVerifiedAt = parsed.user.emailVerifiedAt ? new Date(parsed.user.emailVerifiedAt) : null;
     if (Number.isNaN(createdAt.getTime())) return null;
     if (tierExpiresAt && Number.isNaN(tierExpiresAt.getTime())) return null;
+    if (emailVerifiedAt && Number.isNaN(emailVerifiedAt.getTime())) return null;
     return {
       sessionId: parsed.sessionId,
       user: {
@@ -92,7 +96,8 @@ function deserializeSession(raw: string): ResolvedSession | null {
         tier: parsed.user.tier,
         tierExpiresAt,
         status: parsed.user.status,
-        createdAt
+        createdAt,
+        emailVerifiedAt
       }
     };
   } catch {

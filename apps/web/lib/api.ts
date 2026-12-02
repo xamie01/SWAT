@@ -78,6 +78,8 @@ export interface BuildRequestOptions {
   readonly body?: string;
   /** From `parseCsrfToken`. Null when the user has no session. */
   readonly csrfToken?: string | null;
+  /** Optional Idempotency-Key attached to mutating requests. */
+  readonly idempotencyKey?: string;
   readonly signal?: AbortSignal;
 }
 
@@ -102,6 +104,9 @@ export function buildApiRequestInit(options: BuildRequestOptions = {}): RequestI
   if (options.body !== undefined) headers['Content-Type'] = 'application/json';
   if (MUTATING_METHODS.has(method) && options.csrfToken) {
     headers[CSRF_HEADER] = options.csrfToken;
+  }
+  if (MUTATING_METHODS.has(method) && options.idempotencyKey) {
+    headers['Idempotency-Key'] = options.idempotencyKey;
   }
 
   const init: RequestInit = {
@@ -157,6 +162,8 @@ export interface ApiFetchOptions {
   readonly method?: string;
   /** Serialised for you. Pass the object, not a string. */
   readonly body?: unknown;
+  /** Optional Idempotency-Key header for mutating requests. */
+  readonly idempotencyKey?: string;
   readonly signal?: AbortSignal;
   /**
    * Called instead of throwing when the API says 401. Injected so the redirect
@@ -180,6 +187,7 @@ export async function apiFetch<T = unknown>(path: string, options: ApiFetchOptio
     method: options.method,
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
     csrfToken: parseCsrfToken(currentCookies()),
+    idempotencyKey: options.idempotencyKey,
     signal: options.signal
   });
 
@@ -229,6 +237,7 @@ export async function lpApiFetch<T = unknown>(path: string, options: ApiFetchOpt
     method: options.method,
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
     csrfToken: parseCsrfToken(currentCookies()),
+    idempotencyKey: options.idempotencyKey,
     signal: options.signal
   });
 

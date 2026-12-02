@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.hoisted(() => {
   process.env.DATABASE_URL ??= 'postgres://swat:swat@127.0.0.1:5432/swat_route_tests';
+  process.env.TREASURY_SOLANA_ADDRESS ??= 'So11111111111111111111111111111111111111112';
+  process.env.TREASURY_POLYGON_ADDRESS ??= '0x1111111111111111111111111111111111111111';
 });
 
 import {
@@ -106,7 +108,8 @@ async function harness(overrides: Partial<BillingDependencies> = {}): Promise<Ha
           role,
           tier: 'free',
           tierExpiresAt: null,
-          status: 'active'
+          status: 'active',
+          emailVerifiedAt: new Date('2026-01-01T00:00:00Z')
         }
       } as never;
     }
@@ -380,6 +383,30 @@ describe('Billing Routes', () => {
       expect(body.success).toBe(true);
       expect(body.downgradedCount).toBe(2);
       expect(deps.runTierDowngradeSweep).toHaveBeenCalled();
+    });
+
+    it('fails closed with 503 when treasury address is not configured', async () => {
+      const prevSolana = process.env.TREASURY_SOLANA_ADDRESS;
+      delete process.env.TREASURY_SOLANA_ADDRESS;
+      try {
+        const { app } = await harness();
+        const res = await app.inject({
+          method: 'POST',
+          url: '/v1/billing/crypto/verify',
+          headers: { 'x-test-user': USER_A },
+          payload: {
+            chain: 'solana',
+            txHash: VALID_SOLANA_SIG,
+            planId: 'operator_monthly',
+            memo: 'SWAT-1111ABCD'
+          }
+        });
+        expect(res.statusCode).toBe(503);
+      } finally {
+        if (prevSolana !== undefined) {
+          process.env.TREASURY_SOLANA_ADDRESS = prevSolana;
+        }
+      }
     });
   });
 });
