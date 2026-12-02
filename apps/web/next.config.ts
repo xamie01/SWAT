@@ -27,7 +27,7 @@ const nextConfig: NextConfig = {
       "form-action 'self'",
       scriptSrc,
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-      "font-src 'self' data: https://fonts.gstatic.com",
+      "font-src 'self' data: https://fonts.gstatic.com https://fonts.reown.com",
       "img-src 'self' data: blob: https:",
       connectSrc,
       "frame-src https://challenges.cloudflare.com"

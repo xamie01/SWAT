@@ -38,6 +38,21 @@ const metadata = {
   icons: ['https://wake.trade/icon.png'],
 };
 
+const isSecureBrowserContext =
+  typeof window === 'undefined' || Boolean(window.isSecureContext);
+
+// Base Account & Coinbase Smart Wallet require a Browser Secure Context (WebAuthn + crypto.randomUUID).
+// On non-HTTPS preview origins, skipping third-party passkey connectors avoids unhandled telemetry errors
+// while keeping WalletConnect and injected browser wallets active.
+if (!isSecureBrowserContext) {
+  const adapterWithConnectors = wagmiAdapter as unknown as {
+    addThirdPartyConnectors?: () => Promise<void>;
+  };
+  if (typeof adapterWithConnectors.addThirdPartyConnectors === 'function') {
+    adapterWithConnectors.addThirdPartyConnectors = async () => {};
+  }
+}
+
 // Initialize AppKit modal
 createAppKit({
   adapters: [wagmiAdapter, solanaAdapter],
@@ -45,6 +60,7 @@ createAppKit({
   projectId,
   metadata,
   themeMode: 'dark',
+  enableCoinbase: isSecureBrowserContext,
   features: {
     analytics: false,
     email: false,

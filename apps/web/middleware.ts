@@ -81,5 +81,5 @@ export const config = {
    * anyway. It is a cost one: without it every image request on an admin page
    * triggers a `/v1/auth/me` round trip.
    */
-  matcher: ['/((?!_next/static|_next/image|favicon.ico|v1/|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)']
+  matcher: ['/((?!_next/static|_next/image|favicon.ico|v1/|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|js|css)$).*)']
 };
